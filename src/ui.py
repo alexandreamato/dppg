@@ -41,7 +41,7 @@ class DPPGReaderApp:
     def __init__(self):
         """Inicializa a aplicação."""
         self.root = tk.Tk()
-        self.root.title("D-PPG Vasoquant 1000 Reader")
+        self.root.title("D-PPG Vasoquant 1000 Reader - USO EXCLUSIVO EM PESQUISA")
         self.root.geometry("1000x800")
 
         # Variáveis de configuração

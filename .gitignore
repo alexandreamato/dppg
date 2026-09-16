@@ -77,3 +77,11 @@ generate_article.py
 
 # Word temp files
 ~$*
+
+# Documentação interna (fica só local; não publicar)
+CLAUDE.md
+PROTOCOL.md
+docs/internal/
+
+# Documentos do CEP / Plataforma Brasil (dados regulatórios e pessoais)
+plataformabrasil/

@@ -13,6 +13,23 @@ DEFAULT_HOST = "192.168.0.234"
 DEFAULT_PORT = 1100
 
 # =============================================================================
+# AVISO DE USO EM PESQUISA
+# O software não está regularizado na ANVISA como dispositivo médico (RDC 657/2022).
+# O aviso aparece na tela do app e em todo laudo PDF para que nenhum resultado
+# circule sem essa ressalva.
+# =============================================================================
+
+RESEARCH_NOTICE_SHORT = "USO EXCLUSIVO EM PESQUISA"
+RESEARCH_NOTICE = (
+    "Software de pesquisa, não regularizado na ANVISA como dispositivo médico "
+    "(RDC 657/2022). Não se destina a diagnóstico nem a decisão clínica."
+)
+AFFILIATION_NOTICE = (
+    "Projeto independente, sem vínculo com a ELCAT GmbH. Vasoquant, vasoview e "
+    "VASOSCREEN são nomes de produtos da ELCAT GmbH."
+)
+
+# =============================================================================
 # CONSTANTES DO PROTOCOLO SERIAL
 # =============================================================================
 
@@ -103,14 +120,13 @@ class AnalysisParams:
     # No original, To = (end_marker - peak) / sr (markers do hardware).
     THRESHOLD_TO = 0.03
 
-    # Th: 50% de recuperação (shift-right por 1 = divisão por 2)
-    # Divisão inteira por 2 no original
+    # Th: 50% de recuperação (divisão inteira por 2 no original)
     THRESHOLD_TH = 0.50
 
     # =========================================================================
     # PARÂMETROS DO Ti (Extrapolação Linear Adaptativa)
     # Ti NÃO usa threshold crossing. Usa extrapolação linear do slope
-    # inicial de recuperação , como no software original.
+    # inicial de recuperação, como no software original.
     # =========================================================================
 
     # Limiar de queda em 3 segundos para escolher janela (em unidades ADC)

@@ -422,7 +422,7 @@ class DPPGReader:
 
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("D-PPG Vasoquant 1000 Reader")
+        self.root.title("D-PPG Vasoquant 1000 Reader - USO EXCLUSIVO EM PESQUISA")
         self.root.geometry("1000x800")
 
         # Configurações de conexão

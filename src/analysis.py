@@ -18,9 +18,7 @@ implementadas de forma independente (nenhum código original é reproduzido):
 - Fo: Integral (área sob curva) de peak a endpoint, normalizada
       NÃO é Vo × Th. É integral real com correção trapezoidal.
 
-NOTA: A constante 0.125 do software original era usada para
-layout de impressão, NÃO para cálculo de Ti. O Ti usa extrapolação
-linear adaptativa, não cruzamento de threshold.
+NOTA: o Ti usa extrapolação linear adaptativa, não cruzamento de threshold.
 """
 
 from typing import Optional, List, Tuple

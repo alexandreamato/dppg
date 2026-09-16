@@ -12,7 +12,7 @@ from reportlab.lib.utils import ImageReader
 
 from ..models import PPGBlock
 from ..analysis import calculate_parameters, bilateral_asymmetry, tourniquet_effect
-from ..config import LABEL_DESCRIPTIONS
+from ..config import LABEL_DESCRIPTIONS, RESEARCH_NOTICE, RESEARCH_NOTICE_SHORT
 from ..diagnosis.classifier import classify_channel, classify_pump, VenousGrade
 from ..diagnosis.text_generator import generate_classification_table
 from .templates import (
@@ -51,6 +51,9 @@ def generate_report_pdf(
     w, h = A4
     y = h - MARGIN_TOP
     dpi = 150
+
+    # Aviso de uso em pesquisa no topo, dentro da margem superior, para não deslocar o layout.
+    _draw_research_notice(c, w / 2, h - 24)
 
     # ================================================================
     # 1. HEADER
@@ -273,7 +276,18 @@ def generate_report_pdf(
     c.setFillColorRGB(*COLOR_GRAY)
     c.drawString(MARGIN_LEFT, bib_y, f"Ref: {BIBLIOGRAPHY}")
 
+    _draw_research_notice(c, w / 2, MARGIN_BOTTOM - 8)
+
     c.save()
+
+
+def _draw_research_notice(c: Canvas, x_center: float, y: float):
+    """Aviso em duas linhas curtas: numa linha só ele passa da área imprimível do A4."""
+    c.setFillColorRGB(*COLOR_RED)
+    c.setFont("Helvetica-Bold", 7)
+    c.drawCentredString(x_center, y, RESEARCH_NOTICE_SHORT)
+    c.setFont("Helvetica", 6.5)
+    c.drawCentredString(x_center, y - 8, RESEARCH_NOTICE)
 
 
 def _draw_params_table(c: Canvas, y: float, params: Dict,

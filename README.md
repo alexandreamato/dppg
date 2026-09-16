@@ -4,6 +4,10 @@
 
 *Dr. Alexandre Amato — [Instituto Amato de Medicina Avancada](https://software.amato.com.br)*
 
+> **Research use only.** D-PPG Manager is research software. It has not been regularized as software as a medical device with ANVISA (RDC 657/2022), nor cleared or approved by any other regulatory agency, and it must not be used for diagnosis or clinical decision-making.
+>
+> **Not affiliated with ELCAT GmbH.** Vasoquant, vasoview and VASOSCREEN are names of ELCAT GmbH products, used here only to identify compatible hardware. This project contains no source code, binaries, documentation or graphics of the manufacturer, and the manufacturer has not endorsed it.
+
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
@@ -12,17 +16,17 @@
 
 ## Overview
 
-The Elcat Vasoquant 1000 is a digital photoplethysmography (D-PPG) device used for non-invasive venous function assessment. The original Vasoview/Vasoscreen software only runs on legacy Windows systems and is no longer maintained.
+The Elcat Vasoquant 1000 is a digital photoplethysmography (D-PPG) device used for non-invasive venous function assessment. Its companion software runs only on Windows, and the manufacturer lists the device as end-of-life.
 
 **D-PPG Manager** is an independent, open-source implementation that interoperates with the device's data-export protocol and reproduces the standard D-PPG parameters. It runs on macOS, Windows, and Linux.
 
 ### Key Features
 
-- **Full protocol support** — communicates with the Vasoquant 1000 via serial or WiFi bridge
-- **5 standard parameters** — To, Th, Ti, Vo, Fo (validated against 226 official reports)
+- **Device data export** — receives exams exported by the Vasoquant 1000 via serial or WiFi bridge
+- **5 standard parameters** — To, Th, Ti, Vo, Fo (agreement assessed against official Vasoscreen reports)
 - **3 novel analyses** — exponential time constant (tau), bilateral asymmetry index, quantified tourniquet effect
 - **Patient management** — SQLite database with exam history
-- **PDF reports** — automated diagnostic reports with waveforms, parameter tables, radar charts, and clinical interpretation
+- **PDF reports** — research reports with waveforms, parameter tables and radar charts
 - **Standalone executable** — ~88 MB, no Python required
 
 ### Diagnostic Parameters
@@ -122,17 +126,16 @@ The software receives data through the device's printer-emulation export protoco
 
 ### Signal Processing
 
-The parameter definitions were derived from analysis of the original software and implemented independently. Key points:
+The parameter definitions were derived from analysis of the original software and implemented independently; no code of the original software is included. Key points:
 
-- All calculations use **integer arithmetic** (no FPU)
+- The original calculations use **integer arithmetic**
 - **Ti** uses adaptive linear extrapolation (3s or 6s window), not threshold crossing
 - **Fo** is a true curve integral with trapezoidal correction, not Vo x Th
-- The floating-point constants (0.125, 0.50, 3.0) found in the DLL are for **print layout only**
 
 ### Validation
 
 The five standard parameters were validated against the official Vasoscreen
-reports, with 95% confidence intervals. Accuracy was assessed on the 37 captured
+reports, with 95% confidence intervals. Agreement was assessed on the 37 captured
 measurements for which the raw signal was available; a reference cohort of 226
 reports (57 patients) was used for the descriptive statistics.
 
@@ -205,16 +208,15 @@ dppg/
 │   │   └── templates.py          # Report text templates
 │   └── db/
 │       └── schema.py             # SQLAlchemy database schema
-├── dppg_reader.py                # Legacy standalone reader
-├── CLAUDE.md                     # Technical documentation
-└── PROTOCOL.md                   # Complete protocol documentation
+├── validation/                   # Reproducible validation harness
+└── dppg_reader.py                # Legacy standalone reader
 ```
 
 ## Citation
 
 If you use this software in your research, please cite:
 
-> Amato A. Open-Source Digital Photoplethysmography Software with Novel Bilateral Asymmetry Analysis: Interoperability and Validation of the Elcat Vasoquant 1000. 2026.
+> Amato ACM. Open-source digital photoplethysmography software with bilateral asymmetry analysis for the Elcat Vasoquant 1000: interoperability and validation. 2026.
 
 ## License
 

@@ -13,6 +13,7 @@ from .capture_view import CaptureView
 from .exam_view import ExamView
 from .report_editor import ReportEditorView
 from .settings_view import SettingsDialog
+from ..config import RESEARCH_NOTICE, RESEARCH_NOTICE_SHORT, AFFILIATION_NOTICE
 
 APP_VERSION = "1.0"
 AUTHOR_NAME = "Dr. Alexandre Amato"
@@ -23,13 +24,18 @@ class DPPGManagerApp:
 
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title(f"D-PPG Manager - Vasoquant 1000 - {AUTHOR_NAME}")
+        self.root.title(f"D-PPG Manager - Vasoquant 1000 - {AUTHOR_NAME} - {RESEARCH_NOTICE_SHORT}")
         self.root.geometry("1050x780")
 
         self.db = DatabaseOps()
 
         # Menu bar
         self._build_menu()
+
+        # Faixa fixa no topo: fica visível em todas as telas, não só no Sobre.
+        tk.Label(self.root, text=f"{RESEARCH_NOTICE_SHORT} — {RESEARCH_NOTICE}",
+                 bg="#fff3cd", fg="#8a1c1c", font=("Helvetica", 11, "bold"),
+                 wraplength=1000, justify="center", padx=8, pady=6).pack(fill=tk.X)
 
         # Container for switching views
         self.container = ttk.Frame(self.root)
@@ -145,6 +151,14 @@ class DPPGManagerApp:
                   font=("Helvetica", 10)).pack()
         ttk.Label(frame, text="software.amato.com.br", font=("Helvetica", 9),
                   foreground="gray").pack(pady=(2, 10))
+
+        ttk.Separator(frame, orient="horizontal").pack(fill=tk.X, pady=5)
+        ttk.Label(frame, text=RESEARCH_NOTICE_SHORT, font=("Helvetica", 11, "bold"),
+                  foreground="#8a1c1c").pack(pady=(5, 2))
+        ttk.Label(frame, text=RESEARCH_NOTICE, font=("Helvetica", 9), wraplength=360,
+                  justify="center").pack()
+        ttk.Label(frame, text=AFFILIATION_NOTICE, font=("Helvetica", 9), wraplength=360,
+                  justify="center", foreground="gray").pack(pady=(4, 10))
 
         ttk.Button(frame, text="OK", command=about.destroy).pack()
 
