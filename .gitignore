@@ -85,3 +85,6 @@ docs/internal/
 
 # Documentos do CEP / Plataforma Brasil (dados regulatórios e pessoais)
 plataformabrasil/
+
+# Scripts locais de bancada
+dev/

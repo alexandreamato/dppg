@@ -2,6 +2,10 @@
 
 Este documento descreve as tentativas de calcular os parâmetros quantitativos do D-PPG Vasoquant 1000.
 
+> Documento histórico: registra o caminho até as definições hoje implementadas em
+> `src/analysis.py`. Os valores de concordância válidos são os de
+> `validation/results.json`, gerados por `validation/run_validation.py`.
+
 ## Parâmetros a Calcular
 
 O laudo oficial do Vasoquant apresenta 5 parâmetros:
