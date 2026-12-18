@@ -1,6 +1,7 @@
 """Connection and capture screen. The screen tests need a display and are skipped without one."""
 import os
 import socket
+import sys
 import threading
 import time
 from datetime import date
@@ -285,7 +286,9 @@ def test_report_is_printed_from_a_temporary_file_that_is_removed(tmp_path, monke
 
     (path, printer, copies, head), = sent
     assert (printer, copies, head) == ("Sala_1", 2, b"%PDF-")
-    assert not os.path.exists(path)                         # patient data not left behind
+    # Patient data is not left behind. Windows reads the file later, on its
+    # own, so there it is removed when the application closes instead.
+    assert os.path.exists(path) == (sys.platform == "win32")
     assert "Texto novo." in db.get_exam(exam.id).diagnosis_text   # texts saved first
     assert "Sala_1" in shown[-1]
 
