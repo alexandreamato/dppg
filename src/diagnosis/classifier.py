@@ -68,6 +68,9 @@ def tourniquet_comparison(To_without: float, To_with: float) -> str:
     diff = To_with - To_without
     pct = abs(diff / To_without) * 100
 
-    if abs(diff) > TOURNIQUET_MIN_DELTA_S and pct > TOURNIQUET_MIN_PCT:
+    # The margin keeps binary rounding (8.8 - 5.8 = 3.0000000000000004) from
+    # turning a difference of exactly 3 s into "more than 3 s".
+    eps = 1e-9
+    if abs(diff) > TOURNIQUET_MIN_DELTA_S + eps and pct > TOURNIQUET_MIN_PCT + eps:
         return "melhora" if diff > 0 else "piora"
     return "sem_alteracao"

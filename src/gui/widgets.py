@@ -8,7 +8,9 @@ import numpy as np
 
 from ..config import ESTIMATED_SAMPLING_RATE, ADC_TO_PPG_FACTOR, LABEL_DESCRIPTIONS
 from ..models import PPGBlock, PPGParameters
-from ..analysis import calculate_parameters, bilateral_asymmetry, tourniquet_effect
+from ..analysis import (
+    calculate_parameters, bilateral_asymmetry, tourniquet_effect, exact_to,
+)
 from ..diagnosis.classifier import (
     classify_channel, classify_pump, tourniquet_comparison, TOURNIQUET_LABEL, VenousGrade,
 )
@@ -415,7 +417,7 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
                 to_pct = eff.get("To_pct", 0)
                 sign = "+" if to_pct >= 0 else ""
                 # Same rule as the diagnosis text and the PDF.
-                comp = tourniquet_comparison(p_sem.To, p_com.To)
+                comp = tourniquet_comparison(exact_to(p_sem), exact_to(p_com))
                 interp = TOURNIQUET_LABEL[comp]
                 tag = 'significant' if comp == "piora" else 'normal'
                 line = (f"  {limb}: To {p_sem.To:.1f}s \u2192 {p_com.To:.1f}s "

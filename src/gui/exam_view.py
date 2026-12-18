@@ -139,14 +139,14 @@ class ExamView(ttk.Frame):
             p = calculate_parameters(block)
             if p:
                 self.params[ch.label_byte] = p
-                if block.hw_To_samples is None:
+                if not p.hardware_assisted:
                     software_only.append(block.label_desc)
             else:
                 unanalysed.append(block.label_desc)
 
         notes = []
         if software_only:
-            notes.append("Sem metadados do aparelho (modo somente software, menor "
+            notes.append("Sem metadados utilizáveis do aparelho (modo somente software, menor "
                          "concordância com o laudo do aparelho): " + ", ".join(software_only))
         if unanalysed:
             notes.append("Sinal sem resposta mensurável, parâmetros não calculados: "

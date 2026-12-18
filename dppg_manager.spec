@@ -6,6 +6,10 @@ import os
 
 block_cipher = None
 
+# Stripping symbols saves space on macOS and Linux. On Windows it damages the
+# DLLs and the application stops at an "Error" box before it starts.
+STRIP = sys.platform != 'win32'
+
 # Aggressive exclusions — Anaconda bundles too much
 EXCLUDES = [
     # ML/AI
@@ -34,11 +38,8 @@ EXCLUDES = [
     'pygments', 'pyphen', 'emoji', 'conda',
     # Image (we only need PIL basics)
     'cv2', 'skimage', 'imageio',
-    # Unused scipy submodules
-    'scipy.spatial', 'scipy.integrate', 'scipy.interpolate',
-    'scipy.signal', 'scipy.stats', 'scipy.sparse', 'scipy.io',
-    'scipy.ndimage', 'scipy.fft', 'scipy.special',
-    'scipy.cluster', 'scipy.odr',
+    # No scipy submodule is excluded: scipy.optimize pulls in sparse, special,
+    # spatial and fft, and without them the curve fit cannot be imported.
     # Unused matplotlib backends
     'matplotlib.backends.backend_qt5agg', 'matplotlib.backends.backend_qt5',
     'matplotlib.backends.backend_wxagg', 'matplotlib.backends.backend_wx',
@@ -92,7 +93,7 @@ exe = EXE(
     name='DPPG Manager',
     debug=False,
     bootloader_ignore_signals=False,
-    strip=True,
+    strip=STRIP,
     upx=False,
     console=False,
     disable_windowed_traceback=False,
@@ -107,7 +108,7 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    strip=True,
+    strip=STRIP,
     upx=False,
     upx_exclude=[],
     name='DPPG Manager',
@@ -121,8 +122,8 @@ if sys.platform == 'darwin':
         bundle_identifier='br.com.amato.dppg-manager',
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.1.0',
-            'CFBundleVersion': '1.1.0',
+            'CFBundleShortVersionString': '1.2.0',
+            'CFBundleVersion': '1.2.0',
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },

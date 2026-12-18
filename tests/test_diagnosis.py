@@ -62,3 +62,32 @@ def test_classification_table():
         {"limb": "MIE", "tourniquet": "s/ Tq", "grade": "Normal", "pump": "Adequada"},
         {"limb": "MID", "tourniquet": "c/ Tq", "grade": "Grau II", "pump": "Patológica"},
     ]
+
+
+# --- findings of the external review -------------------------------------
+
+def test_tourniquet_uses_unrounded_values():
+    assert tourniquet_comparison(22.75, 26.25) == "melhora"       # +3.5 s, +15.4%
+    assert tourniquet_comparison(22.8, 26.2) == "sem_alteracao"   # what rounding gave
+
+
+def test_exactly_three_seconds_is_not_more_than_three():
+    assert 8.8 - 5.8 > 3.0                                        # binary rounding
+    assert tourniquet_comparison(5.8, 8.8) == "sem_alteracao"
+
+
+def test_text_compares_exact_values_when_given():
+    without = {**ch(22.8), "To_exact": 22.75}
+    with_ = {**ch(26.2), "To_exact": 26.25}
+    assert "melhora significativa" in generate_diagnosis({0xDF: without, 0xE0: with_})
+    assert "sem alteração" in generate_diagnosis({0xDF: ch(22.8), 0xE0: ch(26.2)})
+
+
+@pytest.mark.parametrize("to", [30, 8])
+def test_tourniquet_only_gives_no_conclusion_about_the_limb(to):
+    text = generate_diagnosis({0xE2: ch(to)})
+    conclusion = text.split("Conclusão:")[1]
+    assert "apenas a medida com garrote" in conclusion
+    assert "não se conclui" in conclusion
+    assert "Função venosa adequada" not in text
+    assert "Insuficiência venosa" not in conclusion

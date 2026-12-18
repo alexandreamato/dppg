@@ -33,6 +33,7 @@ class DPPGManagerApp:
         # The packaged app has no console: without this, an unexpected error in
         # a button handler would vanish and the button would just "do nothing".
         self.root.report_callback_exception = self._report_error
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.db = DatabaseOps()
 
@@ -78,6 +79,14 @@ class DPPGManagerApp:
             "Erro inesperado",
             f"{exc_type.__name__}: {exc}\n\nA operação não foi concluída.",
             parent=self.root)
+
+    def _on_close(self):
+        """Closing the window must not silently discard captured blocks or text."""
+        confirm = getattr(self._current_view, "confirm_leave", None)
+        if confirm is not None and not confirm():
+            return
+        self._clear_container()
+        self.root.destroy()
 
     def _clear_container(self):
         if self._current_view:

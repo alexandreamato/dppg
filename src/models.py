@@ -4,6 +4,7 @@ Modelos de dados para o D-PPG Vasoquant 1000 Reader.
 Define as estruturas de dados para parâmetros PPG e blocos de dados.
 """
 
+import copy
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, List
@@ -44,6 +45,10 @@ class PPGParameters:
     exercise_start_index: int = 0
     baseline_value: float = 0.0
     peak_value: float = 0.0
+    # To before rounding; comparisons use it so that 22.75 s is not judged as 22.8 s.
+    To_exact: Optional[float] = None
+    # True when baseline, peak and endpoint all came from the device.
+    hardware_assisted: bool = False
 
     def to_dict(self) -> dict:
         """Converte para dicionário (útil para exportação JSON)."""
@@ -70,6 +75,24 @@ class PPGBlock:
     metadados como label, número do exame e timestamp.
     """
 
+    def _set_label(self, label_byte: int) -> None:
+        self.label_byte = label_byte
+        printable = 0x20 <= label_byte <= 0x7E or 0xA0 <= label_byte <= 0xFF
+        self.label_char = chr(label_byte) if printable else f"0x{label_byte:02X}"
+        self.label_desc = LABEL_DESCRIPTIONS.get(label_byte, "Desconhecido")
+
+    def with_label(self, label_byte: int) -> "PPGBlock":
+        """The same measurement filed under another channel (limb / tourniquet).
+
+        The channel is whatever the operator picked on the device when the curve
+        was recorded; this is how a wrong pick is corrected before saving.
+        """
+        if label_byte == self.label_byte:
+            return self
+        other = copy.copy(self)
+        other._set_label(label_byte)
+        return other
+
     def __init__(
         self,
         label_byte: int,
@@ -90,10 +113,7 @@ class PPGBlock:
                 que já foram limpas na captura (banco de dados), para que o
                 sinal analisado seja exatamente o que foi salvo.
         """
-        self.label_byte = label_byte
-        printable = 0x20 <= label_byte <= 0x7E or 0xA0 <= label_byte <= 0xFF
-        self.label_char = chr(label_byte) if printable else f"0x{label_byte:02X}"
-        self.label_desc = LABEL_DESCRIPTIONS.get(label_byte, "Desconhecido")
+        self._set_label(label_byte)
         self.samples_raw = samples
         self.samples = self._trim_trailing_artifacts(samples) if trim else list(samples)
         self.exam_number = exam_number

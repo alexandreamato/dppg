@@ -20,11 +20,39 @@ implementadas de forma independente (nenhum código original é reproduzido):
 NOTA: o Ti usa extrapolação linear adaptativa, não cruzamento de threshold.
 """
 
-from typing import Optional, List, Tuple
+import warnings
+from typing import Optional
+
 import numpy as np
+# Importado aqui, e não dentro do ajuste, para que um pacote montado sem as
+# dependências do SciPy falhe ao abrir, e não entregue laudos sem τ em silêncio.
+from scipy.optimize import curve_fit
 
 from .config import ESTIMATED_SAMPLING_RATE, AnalysisParams
 from .models import PPGParameters, PPGBlock
+
+
+def hardware_metadata_usable(block: PPGBlock) -> bool:
+    """True when the device metadata exists and agrees with the recorded curve.
+
+    The device reports baseline, peak position and amplitude. They are used only
+    if the curve really has that peak there: a trailer that belongs to another
+    curve, or a corrupt one, would otherwise print the device's numbers next to
+    a signal that does not show them.
+    """
+    baseline = getattr(block, 'hw_baseline', None)
+    peak = getattr(block, 'hw_peak_index', None)
+    amplitude = getattr(block, 'hw_amplitude', None)
+    if baseline is None or peak is None or amplitude is None:
+        return False
+    samples = block.samples
+    if baseline <= 0 or amplitude <= 0 or not 0 <= peak < len(samples):
+        return False
+    # The peak sample equals baseline + amplitude within a few ADC units in
+    # every captured exam; the window and the slack allow for that.
+    around = samples[max(0, peak - 4):peak + 5]
+    observed = max(around) - baseline
+    return abs(observed - amplitude) <= max(10.0, 0.5 * amplitude)
 
 
 def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
@@ -46,11 +74,7 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
         return None
 
     sr = ESTIMATED_SAMPLING_RATE
-    has_hw = (
-        getattr(block, 'hw_baseline', None) is not None and
-        getattr(block, 'hw_peak_index', None) is not None and
-        getattr(block, 'hw_amplitude', None) is not None
-    )
+    has_hw = hardware_metadata_usable(block)
 
     # ================================================================
     # 1. BASELINE
@@ -68,7 +92,7 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
     # ================================================================
     # 2. PICO
     # ================================================================
-    if has_hw and block.hw_peak_index < len(samples):
+    if has_hw:
         peak_idx = block.hw_peak_index
         peak_value = float(samples[peak_idx])
     else:
@@ -99,7 +123,7 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
     # ================================================================
     # 3. Vo (Venous Pump Power)
     # ================================================================
-    if has_hw and block.hw_amplitude > 0:
+    if has_hw:
         amplitude_vo = float(block.hw_amplitude)
     else:
         amplitude_vo = peak_value - initial_baseline
@@ -153,7 +177,8 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
     # present — even when the 0x80 "endpoint not auto-detected" flag is set, where
     # it carries the operator/extrapolated value. Array indices derived from it are
     # bounds-clamped below.
-    if has_hw and block.hw_To_samples is not None and block.hw_To_samples > 0:
+    to_from_hw = bool(has_hw and block.hw_To_samples is not None and block.hw_To_samples > 0)
+    if to_from_hw:
         To_samples_val = block.hw_To_samples
         To = To_samples_val * sample_time
     else:
@@ -167,6 +192,9 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
         level_To = reference_baseline + amplitude_ref * AnalysisParams.THRESHOLD_TO
         To_samples_val = _find_crossing(recovery_samples, level_To, direction='down')
         if To_samples_val is None:
+            # None when the tail is not falling: the endpoint was not observed
+            # and cannot be estimated, so the channel is left without parameters
+            # instead of being reported with a made-up refilling time.
             To_samples_val = _extrapolate_crossing(recovery_samples, level_To)
         To = To_samples_val * sample_time if To_samples_val else None
 
@@ -182,24 +210,17 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
     if has_hw and block.hw_Fo_x100 is not None and block.hw_Fo_x100 > 0:
         Fo = block.hw_Fo_x100 / 100.0
     else:
-        if has_hw and block.hw_To_samples is not None:
-            fo_end_idx = recovery_start + block.hw_To_samples
-        elif To_samples_val is not None:
-            fo_end_idx = recovery_start + int(To_samples_val)
-        else:
-            fo_end_idx = len(samples) - 1
-        fo_end_idx = min(fo_end_idx, len(samples) - 1)
+        # Same endpoint as To, whichever source it came from.
+        fo_end_idx = min(recovery_start + int(To_samples_val), len(samples) - 1)
         Fo = _calculate_fo(samples, recovery_start, fo_end_idx, initial_baseline, sr)
 
     # ================================================================
     # 6. ÍNDICES PARA VISUALIZAÇÃO
     # ================================================================
-    if has_hw and block.hw_end_index is not None:
+    if to_from_hw and block.hw_end_index is not None:
         To_end_index = min(block.hw_end_index, len(samples) - 1)
-    elif To_samples_val is not None:
-        To_end_index = min(recovery_start + int(To_samples_val), len(samples) - 1)
     else:
-        To_end_index = len(samples) - 1
+        To_end_index = min(recovery_start + int(To_samples_val), len(samples) - 1)
 
     exercise_threshold = initial_baseline + amplitude_vo * 0.10
     exercise_start_index = 0
@@ -225,6 +246,8 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
         exercise_start_index=exercise_start_index,
         baseline_value=initial_baseline,
         peak_value=peak_value,
+        To_exact=float(To),
+        hardware_assisted=to_from_hw,
     )
 
 
@@ -394,7 +417,7 @@ def _extrapolate_crossing(
         level: Nível alvo
 
     Returns:
-        Índice extrapolado (em amostras), ou None se não for possível
+        Índice extrapolado (em amostras), ou None se o sinal não estiver caindo
     """
     if len(samples) < 10:
         return None
@@ -408,8 +431,7 @@ def _extrapolate_crossing(
     slope = (last_samples[-1] - last_samples[0]) / (n_fit - 1)
 
     if slope >= 0:
-        max_samples = AnalysisParams.MAX_EXTRAPOLATION_TIME * ESTIMATED_SAMPLING_RATE
-        return max_samples
+        return None  # o sinal não está caindo: não há para onde extrapolar
 
     remaining = last_value - level
 
@@ -466,13 +488,10 @@ def _calculate_tau(
         return None
     tau0 = (end_idx - peak_idx) / sr / 3.0
 
+    def exp_decay(t, A, tau, C):
+        return A * np.exp(-t / tau) + C
+
     try:
-        from scipy.optimize import curve_fit
-
-        def exp_decay(t, A, tau, C):
-            return A * np.exp(-t / tau) + C
-
-        import warnings
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # overflow/covariância durante a busca
             popt, _ = curve_fit(exp_decay, t, y, p0=[A0, tau0, baseline], maxfev=5000)
@@ -483,8 +502,8 @@ def _calculate_tau(
         if not np.isfinite(tau) or amplitude <= 0 or tau < 0.5 or tau > 200:
             return None
         return round(tau, 1)
-    except Exception:
-        return None
+    except (RuntimeError, ValueError, TypeError, FloatingPointError):
+        return None  # o ajuste não convergiu
 
 
 def bilateral_asymmetry(
@@ -529,32 +548,14 @@ def tourniquet_effect(
         Dict with keys "To_pct" and "Vo_pct" (% change).
     """
     result = {}
-    if params_sem.To > 0:
-        result["To_pct"] = round((params_com.To - params_sem.To) / params_sem.To * 100, 1)
+    to_sem, to_com = exact_to(params_sem), exact_to(params_com)
+    if to_sem > 0:
+        result["To_pct"] = round((to_com - to_sem) / to_sem * 100, 1)
     if params_sem.Vo > 0:
         result["Vo_pct"] = round((params_com.Vo - params_sem.Vo) / params_sem.Vo * 100, 1)
     return result
 
 
-def get_diagnostic_zone(To: float, Vo: float) -> str:
-    """
-    Determina a zona diagnóstica para um ponto (To, Vo).
-
-    Mesmos limiares de classify_channel e classify_pump.
-
-    Args:
-        To: Tempo de reenchimento venoso (s)
-        Vo: Potência da bomba venosa (%)
-
-    Returns:
-        String: "normal", "borderline" ou "abnormal"
-    """
-    # Zones consistent with the grade classifier (classify_channel: To>25 = Normal,
-    # 20-25 = Grade I, <=20 = Grade II/III) and the pump classifier (classify_pump:
-    # Vo>=3% = adequate). This keeps the scatter-plot zones and the grade table in
-    # the report from contradicting each other.
-    if To <= 20 or Vo < 3:
-        return "abnormal"
-    if To <= 25:
-        return "borderline"
-    return "normal"
+def exact_to(params: PPGParameters) -> float:
+    """To before rounding for display (the device reports quarter seconds)."""
+    return params.To_exact if params.To_exact is not None else params.To

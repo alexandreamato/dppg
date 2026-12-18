@@ -121,3 +121,70 @@ def test_pdf_with_unanalysable_channel(tmp_path):
     make_pdf(path, {0xDF: PPGBlock(0xDF, [2000] * 200), 0xE1: PPGBlock(0xE1, [2000] * 5)})
     (page,) = pdf_text(path)
     assert "parâmetros não calculados" in page
+
+
+def test_settings_are_saved_together(db, monkeypatch):
+    db.set_settings({"doctor_name": "A", "doctor_crm": "1"})
+    assert db.get_all_settings() == {"doctor_name": "A", "doctor_crm": "1"}
+
+    def fail():
+        db.session.rollback()
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(db, "_commit", fail)
+    with pytest.raises(RuntimeError):
+        db.set_settings({"doctor_name": "B", "doctor_crm": "2"})
+    assert db.get_all_settings() == {"doctor_name": "A", "doctor_crm": "1"}
+
+
+def test_pdf_cuts_a_word_longer_than_the_line(tmp_path, four_blocks):
+    path = tmp_path / "laudo.pdf"
+    make_pdf(path, four_blocks, diagnosis="W" * 400)
+    runs = [line for line in "".join(pdf_text(path)).splitlines() if set(line) == {"W"}]
+    assert sum(len(line) for line in runs) == 400
+    assert len(runs) > 1 and max(len(line) for line in runs) < 200
+
+
+def test_self_test_passes():
+    from src.selftest import run
+    assert run() == 0
+
+
+def test_block_can_be_filed_under_another_channel(four_blocks):
+    original = four_blocks[0xE1]
+    moved = original.with_label(0xDF)
+    assert (moved.label_byte, moved.label_desc) == (0xDF, "MIE s/ Tq")
+    assert moved.samples == original.samples and moved.exam_number == original.exam_number
+    assert (original.label_byte, original.label_desc) == (0xE1, "MID s/ Tq")
+    assert original.with_label(0xE1) is original
+
+
+def test_printing_through_cups(monkeypatch, tmp_path):
+    import subprocess
+    from src.report import printing
+    monkeypatch.setattr(printing.sys, "platform", "darwin")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        out = {"-e": "Sala_1\nRecepcao\n", "-d": "system default destination: Recepcao\n"}
+        return subprocess.CompletedProcess(cmd, 0, stdout=out.get(cmd[-1], ""), stderr="")
+    monkeypatch.setattr(printing.subprocess, "run", fake_run)
+
+    assert printing.list_printers() == ["Sala_1", "Recepcao"]
+    assert printing.default_printer() == "Recepcao"
+    printing.print_pdf("/tmp/laudo.pdf", "Sala_1", copies=2)
+    assert calls[-1] == ["lp", "-n", "2", "-d", "Sala_1", "/tmp/laudo.pdf"]
+
+    monkeypatch.setattr(printing.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, stdout="", stderr="lp: printer is offline"))
+    with pytest.raises(RuntimeError, match="offline"):
+        printing.print_pdf("/tmp/laudo.pdf", "Sala_1")
+
+
+def test_no_default_printer(monkeypatch):
+    import subprocess
+    from src.report import printing
+    monkeypatch.setattr(printing.sys, "platform", "darwin")
+    monkeypatch.setattr(printing.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, stdout="no system default destination\n", stderr=""))
+    assert printing.default_printer() is None

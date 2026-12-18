@@ -3,6 +3,7 @@ import pytest
 
 from src.analysis import (
     calculate_parameters, bilateral_asymmetry, tourniquet_effect, _calculate_tau,
+    hardware_metadata_usable, exact_to,
 )
 from src.models import PPGBlock, PPGParameters
 from conftest import synthetic_samples
@@ -36,8 +37,7 @@ def test_hardware_peak_outside_signal_does_not_crash():
     assert p is not None and p.To_end_index < len(block.samples)
 
 
-@pytest.mark.parametrize("samples", [[], [2000] * 10, [2000] * 300, [0] * 300,
-                                     list(range(2000, 2300))])
+@pytest.mark.parametrize("samples", [[], [2000] * 10, [2000] * 300, [0] * 300])
 def test_degenerate_signals_return_none_or_valid(samples):
     p = calculate_parameters(PPGBlock(0xDF, samples))
     assert p is None or (p.To > 0 and p.Vo > 0)
@@ -66,3 +66,56 @@ def test_reloaded_block_is_not_trimmed_again():
     assert captured.trimmed_count == 1
     reloaded = PPGBlock(0xDF, captured.samples, trim=False)
     assert reloaded.samples == captured.samples
+
+
+# --- findings of the external review -------------------------------------
+
+def hw_block(samples=None, to_samples=100, fo_x100=4500):
+    block = PPGBlock(0xDF, synthetic_samples() if samples is None else samples)
+    block.hw_baseline, block.hw_peak_index, block.hw_amplitude = 2000, 72, 150
+    block.hw_To_samples, block.hw_Th_samples, block.hw_Ti = to_samples, 20, 12
+    block.hw_Fo_x100, block.hw_end_index, block.hw_flags = fo_x100, 72 + to_samples, 0
+    return block
+
+
+@pytest.mark.parametrize("samples", [
+    [2000] * 12 + [2150] * 280,                      # goes up and stays there
+    list(range(2000, 2300)),                         # keeps rising
+])
+def test_signal_that_never_recovers_has_no_parameters(samples):
+    """It used to come out as To = 120 s, i.e. a normal limb."""
+    assert calculate_parameters(PPGBlock(0xDF, samples)) is None
+
+
+def test_metadata_that_contradicts_the_curve_is_not_used():
+    flat = hw_block(samples=[2000] * 200)
+    assert not hardware_metadata_usable(flat)
+    assert calculate_parameters(flat) is None        # nothing to measure in a flat line
+
+    shifted = hw_block()
+    shifted.hw_peak_index = 150                      # the peak is not there
+    assert not hardware_metadata_usable(shifted)
+    p = calculate_parameters(shifted)
+    assert p is not None and not p.hardware_assisted
+    assert p.To != 25.0                              # the device's To was not printed
+
+
+def test_coherent_metadata_is_used_and_flagged():
+    block = hw_block()
+    assert hardware_metadata_usable(block)
+    p = calculate_parameters(block)
+    assert p.hardware_assisted and (p.To, p.Fo) == (25.0, 45)
+
+
+def test_zero_device_endpoint_falls_back_consistently():
+    p = calculate_parameters(hw_block(to_samples=0, fo_x100=0))
+    assert not p.hardware_assisted                   # the reader is warned
+    assert p.To > 0 and p.Fo > 0 and p.tau is not None
+    assert p.To_end_index > p.peak_index
+
+
+def test_exact_to_survives_display_rounding():
+    p = calculate_parameters(hw_block(to_samples=91))
+    assert p.To == 22.8 and p.To_exact == 22.75 and exact_to(p) == 22.75
+    without, with_ = p, calculate_parameters(hw_block(to_samples=105))
+    assert tourniquet_effect(without, with_)["To_pct"] == 15.4

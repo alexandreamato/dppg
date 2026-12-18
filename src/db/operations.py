@@ -22,6 +22,8 @@ class DatabaseOps:
 
     def close(self):
         self.session.close()
+        # Releases the file itself; on Windows it stays locked otherwise.
+        self.engine.dispose()
 
     def _commit(self):
         """Commit, and leave the session usable if the commit fails.
@@ -48,6 +50,16 @@ class DatabaseOps:
             row.value = value
         else:
             self.session.add(Settings(key=key, value=value))
+        self._commit()
+
+    def set_settings(self, values: dict):
+        """Save several settings together: all of them or none."""
+        for key, value in values.items():
+            row = self.session.query(Settings).filter_by(key=key).first()
+            if row:
+                row.value = value
+            else:
+                self.session.add(Settings(key=key, value=value))
         self._commit()
 
     def get_all_settings(self) -> dict:
