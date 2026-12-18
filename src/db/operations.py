@@ -22,6 +22,8 @@ class DatabaseOps:
 
     def close(self):
         self.session.close()
+        # Releases the file itself; on Windows it stays locked otherwise.
+        self.engine.dispose()
 
     def _commit(self):
         """Commit, and leave the session usable if the commit fails.
