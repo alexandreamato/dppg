@@ -47,10 +47,14 @@ class DataReceiver:
             return list(self.blocks)
 
     def flush_buffer(self):
-        """Force parse any remaining data in buffer."""
+        """Parse what is left in the buffer when no more data will arrive.
+
+        A block whose samples are complete is accepted even if its trailing
+        metadata was cut by the disconnection; anything else is discarded.
+        """
         with self._lock:
             if self.buffer:
-                new_blocks, self.buffer = parse_buffer(self.buffer)
+                new_blocks, self.buffer = parse_buffer(self.buffer, final=True)
                 for block in new_blocks:
                     self.blocks.append(block)
                     if self.on_block:

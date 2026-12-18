@@ -2,12 +2,12 @@
 
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+import re
 from typing import Optional, Callable, Dict
-from datetime import date
 
 from ..db.operations import DatabaseOps
 from ..db.schema import Exam, Patient
-from ..models import PPGBlock, PPGParameters
+from ..models import PPGBlock
 from ..analysis import calculate_parameters
 from ..diagnosis.text_generator import generate_diagnosis
 from ..report.pdf_generator import generate_report_pdf
@@ -50,7 +50,7 @@ class ReportEditorView(ttk.Frame):
 
         btn_bar = ttk.Frame(diag_frame)
         btn_bar.pack(fill=tk.X, pady=(0, 5))
-        ttk.Button(btn_bar, text="Regenerar Texto", command=self._regenerate).pack(side=tk.LEFT)
+        ttk.Button(btn_bar, text="Regenerar Texto", command=self._regenerate_clicked).pack(side=tk.LEFT)
 
         self.diagnosis_text = tk.Text(diag_frame, font=("Courier", 10), wrap=tk.WORD)
         self.diagnosis_text.pack(fill=tk.BOTH, expand=True)
@@ -82,6 +82,15 @@ class ReportEditorView(ttk.Frame):
         else:
             self._regenerate()
 
+    def _regenerate_clicked(self):
+        current = self.diagnosis_text.get("1.0", tk.END).strip()
+        if current and not messagebox.askyesno(
+                "Regenerar texto",
+                "O texto atual do diagnóstico será substituído pelo texto automático.\n"
+                "Continuar?", parent=self):
+            return
+        self._regenerate()
+
     def _regenerate(self):
         """Regenerate diagnosis text from channel parameters."""
         channels = {}
@@ -96,27 +105,36 @@ class ReportEditorView(ttk.Frame):
         self.diagnosis_text.delete("1.0", tk.END)
         self.diagnosis_text.insert("1.0", text)
 
-    def _save_texts(self):
-        """Save complaints and diagnosis to database."""
+    def _save_texts(self, confirm: bool = True) -> bool:
+        """Save complaints and diagnosis to database. Returns False on failure."""
         if not self.exam:
-            return
+            return False
         complaints = self.complaints_text.get("1.0", tk.END).strip()
         diagnosis = self.diagnosis_text.get("1.0", tk.END).strip()
-        self.db.update_exam(self.exam.id, complaints=complaints, diagnosis_text=diagnosis)
-        messagebox.showinfo("Salvo", "Textos salvos.", parent=self)
+        try:
+            self.db.update_exam(self.exam.id, complaints=complaints, diagnosis_text=diagnosis)
+        except Exception as e:
+            messagebox.showerror("Erro", f"Os textos não foram salvos:\n{e}", parent=self)
+            return False
+        if confirm:
+            messagebox.showinfo("Salvo", "Textos salvos.", parent=self)
+        return True
 
     def _generate_pdf(self):
         """Generate PDF report."""
         if not self.exam or not self.patient:
             return
 
-        # Save texts first
-        self._save_texts()
+        # Save texts first (silently: the PDF confirmation is enough)
+        if not self._save_texts(confirm=False):
+            return
 
+        # A name with "/" or ":" would be an invalid file name
+        safe_name = re.sub(r'[^\w\-]+', '_', self.patient.last_name, flags=re.UNICODE).strip('_')
         filepath = filedialog.asksaveasfilename(
             defaultextension=".pdf",
             filetypes=[("PDF", "*.pdf")],
-            initialfile=f"laudo_{self.patient.last_name}_{self.exam.exam_date.strftime('%Y%m%d')}.pdf",
+            initialfile=f"laudo_{safe_name or 'paciente'}_{self.exam.exam_date.strftime('%Y%m%d')}.pdf",
             parent=self,
         )
         if not filepath:
@@ -138,6 +156,7 @@ class ReportEditorView(ttk.Frame):
                 complaints=self.complaints_text.get("1.0", tk.END).strip(),
                 diagnosis_text=self.diagnosis_text.get("1.0", tk.END).strip(),
                 clinic_name=settings.get("clinic_name", ""),
+                clinic_id=settings.get("clinic_id", ""),
                 doctor_name=settings.get("doctor_name", ""),
                 doctor_crm=settings.get("doctor_crm", ""),
                 report_title=settings.get("report_title", "D-PPG"),

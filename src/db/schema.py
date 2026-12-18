@@ -6,14 +6,21 @@ from datetime import datetime, date
 
 from sqlalchemy import (
     create_engine, Column, Integer, String, Float, Text, Date, DateTime,
-    ForeignKey, LargeBinary, UniqueConstraint,
+    ForeignKey, LargeBinary,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 Base = declarative_base()
 
 def _default_db_path():
-    """Determine DB path: user Documents folder for bundled app, project root for dev."""
+    """Determine DB path: user Documents folder for bundled app, project root for dev.
+
+    DPPG_MANAGER_DB overrides both, so tests and experiments never touch the
+    real database.
+    """
+    override = os.environ.get("DPPG_MANAGER_DB")
+    if override:
+        return override
     if getattr(sys, 'frozen', False):
         # Running as PyInstaller bundle — store in ~/Documents/DPPG Manager/
         docs = os.path.join(os.path.expanduser("~"), "Documents", "DPPG Manager")
@@ -51,7 +58,7 @@ class Patient(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
     exams = relationship("Exam", back_populates="patient", cascade="all, delete-orphan",
-                         order_by="Exam.exam_date.desc()")
+                         order_by="(Exam.exam_date.desc(), Exam.id.desc())")
 
     @property
     def full_name(self):

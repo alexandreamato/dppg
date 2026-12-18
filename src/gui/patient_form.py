@@ -79,6 +79,7 @@ class PatientFormDialog(tk.Toplevel):
         ttk.Button(btn_frame, text="Cancelar", command=self.destroy).pack(side=tk.RIGHT)
 
         self.last_name.focus_set()
+        self.bind("<Escape>", lambda _e: self.destroy())
 
     def _load_patient(self):
         p = self.patient
@@ -120,6 +121,11 @@ class PatientFormDialog(tk.Toplevel):
         if dob_text and not dob:
             messagebox.showwarning("Data inválida", "Formato: DD/MM/AAAA", parent=self)
             return
+        if dob and (dob > date.today() or dob.year < 1900):
+            messagebox.showwarning("Data inválida",
+                                   "A data de nascimento precisa estar entre 1900 e hoje.",
+                                   parent=self)
+            return
 
         kwargs = dict(
             last_name=last,
@@ -131,11 +137,15 @@ class PatientFormDialog(tk.Toplevel):
             notes=self.notes.get("1.0", tk.END).strip() or None,
         )
 
-        if self.patient:
-            self.db.update_patient(self.patient.id, **kwargs)
-            self.result = self.db.get_patient(self.patient.id)
-        else:
-            self.result = self.db.add_patient(**kwargs)
+        try:
+            if self.patient:
+                self.db.update_patient(self.patient.id, **kwargs)
+                self.result = self.db.get_patient(self.patient.id)
+            else:
+                self.result = self.db.add_patient(**kwargs)
+        except Exception as e:
+            messagebox.showerror("Erro", f"O paciente não foi salvo:\n{e}", parent=self)
+            return
 
         if self.on_save:
             self.on_save(self.result)

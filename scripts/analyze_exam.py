@@ -67,7 +67,7 @@ def analyze_exam(samples, exam_number):
     print(f"\n--- PARÂMETROS ---")
     print(f"Vo = ({amplitude_vo:.1f} / {initial_baseline:.1f}) × 100 = {Vo:.1f}%")
 
-    # Thresholds (calibrados com 532 medições do banco Vasoview)
+    # Thresholds (calibrados com 532 medições de laudos)
     th_threshold = initial_baseline + amplitude_vo * 0.50
     ti_threshold = reference_baseline + amplitude_ref * 0.25   # 75% recuperação (Ti/Th = 2.0)
     to_threshold = reference_baseline + amplitude_ref * 0.03

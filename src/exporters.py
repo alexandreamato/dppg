@@ -44,7 +44,7 @@ def export_csv(
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"ppg_data_{timestamp}.csv"
 
-    with open(filename, 'w') as f:
+    with open(filename, 'w', encoding='utf-8', newline='') as f:
         f.write("block,exam_number,label,sample_index,value\n")
 
         # Salvar blocos parseados
@@ -126,7 +126,7 @@ def export_json(
         "raw_samples": raw_samples if raw_samples else None,
     }
 
-    with open(filename, 'w') as f:
+    with open(filename, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=2)
 
     return filename

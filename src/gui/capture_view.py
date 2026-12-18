@@ -1,36 +1,49 @@
 """Capture view - data acquisition from the Vasoquant 1000 device."""
 
+import queue
+import threading
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, Callable, List
 
 from ..db.operations import DatabaseOps
-from ..db.schema import Patient
+from ..db.schema import Exam, Patient
 from ..capture.connection import TCPConnection
 from ..capture.receiver import DataReceiver
 from ..models import PPGBlock
-from ..config import LABEL_DESCRIPTIONS
+from ..config import DEFAULT_HOST, DEFAULT_PORT
+
+# How often the GUI thread collects what the network thread produced (ms).
+POLL_INTERVAL_MS = 100
 
 
 class CaptureView(ttk.Frame):
-    """Capture view for acquiring data from the device."""
+    """Capture view for acquiring data from the device.
+
+    Tk is not thread-safe, so the network thread never touches a widget: it
+    only puts events on a queue, and the GUI thread drains the queue on a timer.
+    """
 
     def __init__(self, parent, db: DatabaseOps, **kwargs):
         super().__init__(parent, **kwargs)
         self.db = db
         self.connection: Optional[TCPConnection] = None
         self.receiver = DataReceiver()
-        self.receiver.on_block = self._on_block_received
+        self.receiver.on_block = lambda block: self._events.put(("block", block))
 
         # Callbacks
         self.on_back: Optional[Callable] = None
-        self.on_exam_saved: Optional[Callable] = None
+        self.on_exam_saved: Optional[Callable[[Exam], None]] = None
 
-        # Block groups for auto-grouping
         self._pending_blocks: List[PPGBlock] = []
+        self._events: "queue.Queue" = queue.Queue()
+        self._connecting = False
+        self._closing = False
+        self._poll_job = None
 
         self._build_ui()
+        self._poll_job = self.after(POLL_INTERVAL_MS, self._poll_events)
 
     def _build_ui(self):
         # Top bar
@@ -46,11 +59,11 @@ class CaptureView(ttk.Frame):
         conn_frame.pack(fill=tk.X, padx=10, pady=5)
 
         ttk.Label(conn_frame, text="IP:").grid(row=0, column=0)
-        self.ip_var = tk.StringVar(value=self.db.get_setting("conn_ip", "192.168.0.234"))
+        self.ip_var = tk.StringVar(value=self.db.get_setting("conn_ip", DEFAULT_HOST))
         ttk.Entry(conn_frame, textvariable=self.ip_var, width=15).grid(row=0, column=1, padx=5)
 
         ttk.Label(conn_frame, text="Porta:").grid(row=0, column=2, padx=(10, 0))
-        self.port_var = tk.StringVar(value=self.db.get_setting("conn_port", "1100"))
+        self.port_var = tk.StringVar(value=self.db.get_setting("conn_port", str(DEFAULT_PORT)))
         ttk.Entry(conn_frame, textvariable=self.port_var, width=8).grid(row=0, column=3, padx=5)
 
         self.connect_btn = ttk.Button(conn_frame, text="Conectar", command=self._toggle_connection)
@@ -70,7 +83,8 @@ class CaptureView(ttk.Frame):
         self.log_text.tag_config("error", foreground="red")
 
         # Blocks list
-        blocks_frame = ttk.LabelFrame(self, text="Blocos Recebidos", padding=5)
+        blocks_frame = ttk.LabelFrame(
+            self, text="Blocos Recebidos (selecione para salvar só alguns)", padding=5)
         blocks_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
 
         self.blocks_listbox = tk.Listbox(blocks_frame, height=6, font=("Courier", 10),
@@ -87,77 +101,145 @@ class CaptureView(ttk.Frame):
 
         ttk.Label(save_frame, text="Paciente:").grid(row=0, column=0, sticky='w')
         self.patient_var = tk.StringVar()
-        self.patient_combo = ttk.Combobox(save_frame, textvariable=self.patient_var, width=35)
+        self.patient_combo = ttk.Combobox(save_frame, textvariable=self.patient_var, width=35,
+                                          state="readonly")
         self.patient_combo.grid(row=0, column=1, padx=5, sticky='w')
         self._refresh_patients()
 
         ttk.Button(save_frame, text="Novo Paciente...",
                    command=self._new_patient).grid(row=0, column=2, padx=5)
 
+        ttk.Label(save_frame, text="Data do exame:").grid(row=0, column=3, padx=(15, 0))
+        self.date_var = tk.StringVar(value=date.today().strftime("%d/%m/%Y"))
+        ttk.Entry(save_frame, textvariable=self.date_var, width=11).grid(row=0, column=4, padx=5)
+
         ttk.Button(save_frame, text="Salvar Exame",
-                   command=self._save_exam).grid(row=0, column=3, padx=20)
+                   command=self._save_exam).grid(row=0, column=5, padx=15)
 
         ttk.Button(save_frame, text="Limpar",
-                   command=self._clear_blocks).grid(row=0, column=4)
+                   command=self._clear_blocks).grid(row=0, column=6)
 
     def _log(self, msg, tag="info"):
         ts = datetime.now().strftime("%H:%M:%S")
         self.log_text.insert(tk.END, f"[{ts}] {msg}\n", tag)
         self.log_text.see(tk.END)
 
+    # ================================================================
+    # Connection
+    # ================================================================
+
     def _toggle_connection(self):
+        if self._connecting:
+            return
         if self.connection and self.connection.connected:
             self._disconnect()
         else:
             self._connect()
 
     def _connect(self):
+        host = self.ip_var.get().strip()
         try:
-            host = self.ip_var.get()
-            port = int(self.port_var.get())
-            self._log(f"Conectando a {host}:{port}...")
+            port = int(self.port_var.get().strip())
+            if not 0 < port < 65536:
+                raise ValueError
+        except ValueError:
+            self._log("Porta inválida: use um número entre 1 e 65535.", "error")
+            return
+        if not host:
+            self._log("Informe o IP do conversor.", "error")
+            return
 
-            self.connection = TCPConnection(host, port)
-            self.connection.on_data = self._on_data
-            self.connection.on_disconnect = lambda: self.after(0, self._on_disconnect)
-            self.connection.connect()
+        self._log(f"Conectando a {host}:{port}...")
+        self._connecting = True
+        self.connect_btn.config(state=tk.DISABLED)
+        self.status_label.config(text="Conectando...", foreground="orange")
 
-            self.connect_btn.config(text="Desconectar")
-            self.status_label.config(text="Conectado", foreground="green")
-            self._log("Conectado - aguardando dados...")
-        except Exception as e:
-            self._log(f"Erro: {e}", "error")
+        connection = TCPConnection(host, port)
+        connection.on_data = self.receiver.feed
+        connection.on_disconnect = lambda: self._events.put(("lost", connection))
+        connection.on_status = lambda msg: self._events.put(("error", msg))
 
-    def _disconnect(self):
-        if self.connection:
-            self.connection.disconnect()
-            self.connection = None
+        # Connecting can block for seconds (timeout); doing it here would
+        # freeze the window.
+        def worker():
+            try:
+                connection.connect()
+            except Exception as exc:
+                self._events.put(("connect_failed", str(exc)))
+            else:
+                if self._closing:  # a tela foi fechada enquanto conectava
+                    connection.disconnect()
+                else:
+                    self._events.put(("connected", connection))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _disconnect(self, log=True):
+        connection, self.connection = self.connection, None
+        if connection:
+            connection.disconnect()
         self.receiver.flush_buffer()
+        self._drain_events()
         self.connect_btn.config(text="Conectar")
         self.status_label.config(text="Desconectado", foreground="red")
-        self._log("Desconectado")
+        if connection and log:
+            self._log("Desconectado")
 
-    def _on_disconnect(self):
-        self.connect_btn.config(text="Conectar")
-        self.status_label.config(text="Desconectado", foreground="red")
-        self._log("Conexão perdida")
+    # ================================================================
+    # Events coming from the network thread
+    # ================================================================
 
-    def _on_data(self, data: bytes):
-        """Called from connection thread - feed to receiver."""
-        self.receiver.feed(data)
+    def _poll_events(self):
+        self._poll_job = None
+        if self._closing:
+            return
+        self._drain_events()
+        self._poll_job = self.after(POLL_INTERVAL_MS, self._poll_events)
 
-    def _on_block_received(self, block: PPGBlock):
-        """Called when a complete PPG block is parsed."""
+    def _drain_events(self):
+        while True:
+            try:
+                kind, payload = self._events.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "block":
+                self._add_block(payload)
+            elif kind == "connected":
+                self._connecting = False
+                if self._closing:
+                    payload.disconnect()
+                    continue
+                self.connection = payload
+                self.connect_btn.config(text="Desconectar", state=tk.NORMAL)
+                self.status_label.config(text="Conectado", foreground="green")
+                self._log("Conectado - aguardando dados...")
+            elif kind == "connect_failed":
+                self._connecting = False
+                self.connect_btn.config(text="Conectar", state=tk.NORMAL)
+                self.status_label.config(text="Desconectado", foreground="red")
+                self._log(f"Erro: {payload}", "error")
+            elif kind == "lost":
+                if payload is self.connection:
+                    self._disconnect(log=False)
+                    self._log("Conexão perdida", "error")
+            elif kind == "error":
+                self._log(payload, "error")
+
+    def _add_block(self, block: PPGBlock):
         self._pending_blocks.append(block)
-        self.after(0, lambda b=block: self._add_block_to_list(b))
-
-    def _add_block_to_list(self, block: PPGBlock):
         idx = len(self._pending_blocks)
         exam_str = f"#{block.exam_number} " if block.exam_number else ""
-        self.blocks_listbox.insert(tk.END,
-            f"Bloco {idx}: {exam_str}{block.label_desc} - {len(block.samples)} amostras")
+        mode = "" if _has_hw_metadata(block) else "  [sem metadados]"
+        self.blocks_listbox.insert(
+            tk.END,
+            f"Bloco {idx}: {exam_str}{block.label_desc} - {len(block.samples)} amostras{mode}")
         self._log(f"Bloco: {block.label_desc} | {len(block.samples)} amostras | "
-                  f"{'#' + str(block.exam_number) if block.exam_number else 'sem num'}", "block")
+                  f"{'#' + str(block.exam_number) if block.exam_number else 'sem num'}{mode}",
+                  "block")
+
+    # ================================================================
+    # Patients / saving
+    # ================================================================
 
     def _refresh_patients(self):
         patients = self.db.list_patients()
@@ -177,11 +259,10 @@ class CaptureView(ttk.Frame):
 
     def _new_patient(self):
         from .patient_form import PatientFormDialog
+
         def on_save(patient):
             self._refresh_patients()
-            display = f"{patient.full_name} (ID: {patient.id})"
-            self.patient_var.set(display)
-            self._patients_map[display] = patient.id
+            self.select_patient(patient)
         PatientFormDialog(self, self.db, on_save=on_save)
 
     def _save_exam(self):
@@ -195,6 +276,17 @@ class CaptureView(ttk.Frame):
             messagebox.showwarning("Paciente", "Selecione um paciente.", parent=self)
             return
 
+        try:
+            exam_date = datetime.strptime(self.date_var.get().strip(), "%d/%m/%Y").date()
+        except ValueError:
+            messagebox.showwarning("Data inválida", "Data do exame no formato DD/MM/AAAA.",
+                                   parent=self)
+            return
+        if exam_date > date.today():
+            messagebox.showwarning("Data inválida", "A data do exame está no futuro.",
+                                   parent=self)
+            return
+
         # Get selected blocks or all
         selection = self.blocks_listbox.curselection()
         if selection:
@@ -202,31 +294,74 @@ class CaptureView(ttk.Frame):
         else:
             blocks = list(self._pending_blocks)
 
+        # One exam holds one curve per channel; two would silently hide one.
+        seen = set()
+        repeated = sorted({b.label_desc for b in blocks
+                           if b.label_byte in seen or seen.add(b.label_byte)})
+        if repeated:
+            messagebox.showwarning(
+                "Canais repetidos",
+                "Há mais de um bloco para: " + ", ".join(repeated) + ".\n\n"
+                "Selecione na lista apenas um bloco por canal e salve de novo.",
+                parent=self)
+            return
+
+        without_hw = [b.label_desc for b in blocks if not _has_hw_metadata(b)]
+        if without_hw and not messagebox.askyesno(
+                "Sem metadados do aparelho",
+                "Estes canais chegaram sem os metadados do aparelho:\n  "
+                + ", ".join(without_hw) + "\n\n"
+                "Eles serão analisados no modo somente software, que concorda bem "
+                "menos com o laudo do aparelho. Reexportar o exame costuma resolver.\n\n"
+                "Salvar mesmo assim?", parent=self):
+            return
+
         try:
-            exam = self.db.add_exam(patient_id)
-            for block in blocks:
-                self.db.add_channel_from_block(exam.id, block)
-
-            self._log(f"Exame salvo: {len(blocks)} canais para paciente {patient_display}")
-            messagebox.showinfo("Salvo", f"Exame salvo com {len(blocks)} canais.", parent=self)
-
-            if self.on_exam_saved:
-                self.on_exam_saved()
+            exam = self.db.save_exam_with_blocks(patient_id, blocks, exam_date)
         except Exception as e:
             self._log(f"Erro ao salvar: {e}", "error")
-            messagebox.showerror("Erro", str(e), parent=self)
+            messagebox.showerror("Erro", f"O exame não foi salvo:\n{e}", parent=self)
+            return
 
-    def _clear_blocks(self):
+        self._log(f"Exame salvo: {len(blocks)} canais")
+        messagebox.showinfo("Salvo", f"Exame salvo com {len(blocks)} canais.", parent=self)
+        self._clear_blocks(log=False)
+
+        if self.on_exam_saved:
+            self.on_exam_saved(exam)
+
+    def _clear_blocks(self, log=True):
+        self._drain_events()
         self._pending_blocks.clear()
         self.receiver.clear()
         self.blocks_listbox.delete(0, tk.END)
-        self._log("Blocos limpos")
+        if log:
+            self._log("Blocos limpos")
 
     def _go_back(self):
+        if self._pending_blocks and not messagebox.askyesno(
+                "Blocos não salvos",
+                f"Há {len(self._pending_blocks)} bloco(s) recebido(s) e não salvo(s).\n"
+                "Sair e descartá-los?", parent=self):
+            return
         self._disconnect()
         if self.on_back:
             self.on_back()
 
     def destroy(self):
-        self._disconnect()
+        self._closing = True
+        if self._poll_job is not None:
+            try:
+                self.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        connection, self.connection = self.connection, None
+        if connection:
+            connection.disconnect()
         super().destroy()
+
+
+def _has_hw_metadata(block: PPGBlock) -> bool:
+    return (block.hw_baseline is not None and block.hw_peak_index is not None
+            and block.hw_amplitude is not None)

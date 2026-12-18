@@ -52,14 +52,14 @@ LABEL_DESCRIPTIONS = {
 # CONFIRMADO pela análise do protocolo:
 # - Exercício: 8 movimentos em 16 segundos = 64 amostras
 # - 64 amostras / 16 segundos = 4 Hz
-# Nota: Os 32.5 Hz no binário são a taxa interna do hardware,
+# Nota: a taxa interna do hardware é maior,
 # mas os dados exportados são a 4 Hz.
 ESTIMATED_SAMPLING_RATE = 4.0  # Hz
 
 # Fator de conversão ADC para %PPG (calibrado com laudo oficial)
 ADC_TO_PPG_FACTOR = 27.0  # ~27 unidades ADC = 1% PPG
 
-# Tempo máximo de extrapolação em segundos (cap do Vasoview)
+# Tempo máximo de extrapolação em segundos (maior valor visto nos laudos)
 # Análise do banco de dados mostrou que 120s é o valor máximo usado
 MAX_EXTRAPOLATION_TIME = 120.0
 
@@ -343,9 +343,9 @@ class PPGBlock:
         """
         Extrapola linearmente para encontrar quando o sinal cruzaria um nível.
 
-        Baseado na análise do banco de dados Vasoview:
+        Baseado nos valores dos laudos:
         - 36.7% dos casos usam extrapolação (Ti > To)
-        - O valor máximo é 120 segundos (cap do Vasoview)
+        - O valor máximo é 120 segundos (maior valor visto nos laudos)
         - Usa os últimos pontos para estimar a taxa de recuperação
         """
         if len(samples) < 10:
@@ -380,7 +380,7 @@ class PPGBlock:
         # Índice total do cruzamento
         crossing_idx = len(samples) - 1 + additional_samples
 
-        # Aplicar cap de 120 segundos (como o Vasoview faz)
+        # Aplicar cap de 120 segundos (teto dos laudos)
         max_samples = MAX_EXTRAPOLATION_TIME * ESTIMATED_SAMPLING_RATE
         if crossing_idx > max_samples:
             crossing_idx = max_samples
@@ -415,7 +415,7 @@ class DPPGReader:
     CMD_DLE_ENQ = bytes([0x10, 0x05])  # Polling DLE-framed
     CMD_HANDSHAKE = bytes([0x06, 0x1B, 0x49])  # ACK+ESC+I - handshake completo ao DLE
     CMD_ACK = bytes([0x06])     # ACK simples - resposta a blocos de dados
-    # Baseado na análise do API Monitor: Vasoview usa timeouts muito longos/infinitos
+    # Timeouts longos deixam a leitura mais estável
     # e não faz polling ativo - apenas responde ao polling DLE do dispositivo
     KEEPALIVE_INTERVAL_MS = 5000  # 5 segundos - polling passivo (só se necessário)
     SOCKET_TIMEOUT = 3.0  # 3 segundos - timeout maior para reads mais estáveis
@@ -466,7 +466,7 @@ class DPPGReader:
 
         # Opção de protocolo de keep-alive/polling
         # Modos: "Passivo" (só responde DLE), "ENQ (0x05)" (binário ativo), "Desativado"
-        # Baseado na análise do Vasoview: modo passivo é mais estável
+        # O modo passivo é o mais estável
         self.polling_mode = tk.StringVar(value="Passivo")  # Passivo = sem polling, só ACK
         self.keepalive_timer_id = None
 
@@ -1424,7 +1424,7 @@ class DPPGReader:
         """Inicia o timer de keep-alive/polling"""
         mode = self.polling_mode.get()
         if mode == "Passivo":
-            # Modo passivo: baseado na análise do Vasoview, não faz polling ativo
+            # Modo passivo: não faz polling ativo
             # Apenas responde ACK quando recebe dados (tratado em process_received_data)
             self.log("Modo passivo: aguardando polling do dispositivo (DLE)", "info")
         elif mode != "Desativado":
@@ -1472,8 +1472,8 @@ class DPPGReader:
 
             self.socket.settimeout(5)
             self.socket.connect((host, port))
-            # Baseado na análise do Vasoview: usar timeout maior para reads mais estáveis
-            # Vasoview usa timeouts infinitos, mas 3s é um bom compromisso
+            # Timeout maior deixa as leituras mais estáveis
+            # 3s é um bom compromisso
             self.socket.settimeout(self.SOCKET_TIMEOUT)
 
             self.connected = True

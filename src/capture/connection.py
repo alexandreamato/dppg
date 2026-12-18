@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Optional, Callable
 
+from ..config import DEFAULT_HOST, DEFAULT_PORT
+
 
 class TCPConnection:
     """Manages TCP connection to the Vasoquant 1000 via serial-WiFi converter."""
@@ -20,7 +22,7 @@ class TCPConnection:
     ACK = b'\x06'
     DLE = 0x10
 
-    def __init__(self, host: str = "192.168.0.234", port: int = 1100):
+    def __init__(self, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT):
         self.host = host
         self.port = port
         self.socket: Optional[socket.socket] = None
@@ -53,7 +55,12 @@ class TCPConnection:
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
         self.socket.settimeout(self.CONNECT_TIMEOUT)
-        self.socket.connect((self.host, self.port))
+        try:
+            self.socket.connect((self.host, self.port))
+        except Exception:
+            self.socket.close()
+            self.socket = None
+            raise
         self.socket.settimeout(self.SOCKET_TIMEOUT)
 
         self.connected = True
@@ -67,17 +74,30 @@ class TCPConnection:
         """Disconnect from the device."""
         self.running = False
         self.connected = False
-        if self.socket:
+        sock, self.socket = self.socket, None
+        if sock:
             try:
-                self.socket.close()
+                # shutdown acorda o recv da thread na hora; só close pode
+                # deixá-la presa até o timeout.
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
             except Exception:
                 pass
-            self.socket = None
+        thread = self._receive_thread
+        self._receive_thread = None
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            # Espera o último recv terminar para que nenhum dado chegue ao
+            # receptor depois do flush feito por quem desconectou.
+            thread.join(timeout=self.SOCKET_TIMEOUT + 0.5)
 
     def send(self, data: bytes):
         """Send data to the device."""
-        if self.connected and self.socket:
-            self.socket.send(data)
+        sock = self.socket
+        if self.connected and sock:
+            sock.sendall(data)
 
     def send_ack(self):
         """Send ACK response."""
@@ -86,20 +106,28 @@ class TCPConnection:
     def _receive_loop(self):
         """Background thread: receive data from socket."""
         while self.running:
+            sock = self.socket
+            if sock is None:
+                break
             try:
-                data = self.socket.recv(1024)
+                data = sock.recv(1024)
                 if data:
                     # Auto-ACK: respond to DLE polling and data blocks
-                    if self.connected and self.socket:
-                        self.socket.send(self.ACK)
+                    if self.connected:
+                        sock.sendall(self.ACK)
 
                     if self.on_data:
-                        self.on_data(data)
-                elif data == b'':
-                    # Connection closed
+                        try:
+                            self.on_data(data)
+                        except Exception as exc:  # erro de quem consome, não da conexão
+                            if self.on_status:
+                                self.on_status(f"Erro ao processar dados: {exc}")
+                else:
+                    # Connection closed (by the device, or by disconnect())
+                    was_running = self.running
                     self.connected = False
                     self.running = False
-                    if self.on_disconnect:
+                    if was_running and self.on_disconnect:
                         self.on_disconnect()
                     break
             except socket.timeout:

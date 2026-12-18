@@ -1,26 +1,30 @@
-"""PDF report generator using reportlab — single-page layout."""
+"""PDF report generator using reportlab.
+
+The report fits on one page in the usual case; long complaints or diagnosis
+text continue on further pages instead of running over the footer.
+"""
 
 import io
 from datetime import date
 from typing import Dict, List, Optional
 
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import mm, cm
-from reportlab.lib.colors import HexColor, black, white
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.utils import ImageReader
 
 from ..models import PPGBlock
 from ..analysis import calculate_parameters, bilateral_asymmetry, tourniquet_effect
 from ..config import LABEL_DESCRIPTIONS, RESEARCH_NOTICE, RESEARCH_NOTICE_SHORT
-from ..diagnosis.classifier import classify_channel, classify_pump, VenousGrade
+from ..diagnosis.classifier import (
+    classify_channel, classify_pump, tourniquet_comparison, TOURNIQUET_LABEL, VenousGrade,
+)
 from ..diagnosis.text_generator import generate_classification_table
 from .templates import (
     MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM,
     CONTENT_WIDTH, PAGE_WIDTH, PAGE_HEIGHT,
     FONT_TITLE, FONT_SUBTITLE, FONT_BODY, FONT_SMALL, FONT_TABLE,
     COLOR_CYAN, COLOR_BLACK, COLOR_GRAY, COLOR_RED,
-    METHOD_TEXT, PARAM_DESCRIPTIONS, CHANNEL_GRID, CHANNEL_POINT_INFO,
+    METHOD_TEXT, CHANNEL_GRID, CHANNEL_POINT_INFO,
 )
 from .chart_renderer import render_ppg_chart, render_diagnostic_chart, render_bilateral_radar
 
@@ -41,19 +45,23 @@ def generate_report_pdf(
     complaints: str = "",
     diagnosis_text: str = "",
     clinic_name: str = "",
+    clinic_id: str = "",
     doctor_name: str = "",
     doctor_crm: str = "",
     report_title: str = "D-PPG",
     report_app_line: str = "D-PPG Digital Photoplethysmography",
 ):
-    """Generate a single-page PDF report."""
+    """Generate the PDF report (one page, more if the text is long)."""
     c = Canvas(filepath, pagesize=A4)
+    c.setTitle(report_title or "D-PPG")
     w, h = A4
     y = h - MARGIN_TOP
     dpi = 150
 
-    # Aviso de uso em pesquisa no topo, dentro da margem superior, para não deslocar o layout.
-    _draw_research_notice(c, w / 2, h - 24)
+    # Aviso de uso em pesquisa no topo e no rodapé de toda página, dentro das
+    # margens, para não deslocar o layout.
+    _draw_page_furniture(c)
+    flow = _TextFlow(c, f"{patient_name} - {exam_date.strftime('%d/%m/%Y')}")
 
     # ================================================================
     # 1. HEADER
@@ -65,8 +73,9 @@ def generate_report_pdf(
 
     c.setFont("Helvetica", FONT_SMALL)
     c.setFillColorRGB(*COLOR_GRAY)
-    if clinic_name:
-        c.drawString(MARGIN_LEFT, y, clinic_name)
+    clinic_line = " - ".join(part for part in (clinic_name, clinic_id) if part)
+    if clinic_line:
+        c.drawString(MARGIN_LEFT, y, clinic_line)
         y -= 9
     if doctor_name:
         label = f"Examinador: {doctor_name}"
@@ -133,7 +142,8 @@ def generate_report_pdf(
 
             x_pos = MARGIN_LEFT + col_idx * (chart_w_pt + 10)
             img = ImageReader(io.BytesIO(png_data))
-            c.drawImage(img, x_pos, y - chart_h_pt, chart_w_pt, chart_h_pt)
+            c.drawImage(img, x_pos, y - chart_h_pt, chart_w_pt, chart_h_pt,
+                        preserveAspectRatio=True, anchor='c')
 
         y -= chart_h_pt + 3
 
@@ -156,11 +166,13 @@ def generate_report_pdf(
 
     # --- Right: diagnostic chart ---
     diag_points = []
-    labels_order = [(0xDF, "1-MIE"), (0xE1, "2-MID"), (0xE0, "3-MIE Tq"), (0xE2, "4-MID Tq")]
-    for lb, lbl in labels_order:
+    # Número e cor vêm de CHANNEL_POINT_INFO, os mesmos do selo em cada curva;
+    # numerar pela ordem de chegada trocaria os pontos quando falta um canal.
+    for lb in (0xDF, 0xE1, 0xE0, 0xE2):
         p = params_by_label.get(lb)
         if p:
-            diag_points.append((p.To, p.Vo, lbl))
+            number, color = CHANNEL_POINT_INFO[lb]
+            diag_points.append((p.To, p.Vo, LABEL_DESCRIPTIONS[lb], number, color))
 
     diag_gap = 15
     diag_w_pt = CONTENT_WIDTH - table_w - diag_gap
@@ -172,9 +184,34 @@ def generate_report_pdf(
         diag_png = render_diagnostic_chart(diag_points, diag_w_in, diag_h_in, dpi)
         diag_x = MARGIN_LEFT + table_w + diag_gap
         c.drawImage(ImageReader(io.BytesIO(diag_png)), diag_x,
-                     y_table_start - diag_h_pt, diag_w_pt, diag_h_pt)
+                    y_table_start - diag_h_pt, diag_w_pt, diag_h_pt,
+                    preserveAspectRatio=True, anchor='c')
 
     y = min(y_after_table, y_table_start - diag_h_pt) - 4
+
+    # Quem lê o laudo precisa saber quando um canal não usou os valores do
+    # aparelho: nesse modo a concordância com o laudo original é bem menor.
+    software_only = [LABEL_DESCRIPTIONS.get(lb, f"0x{lb:02X}")
+                     for lb in (0xDF, 0xE0, 0xE1, 0xE2)
+                     if lb in params_by_label and blocks[lb].hw_To_samples is None]
+    not_analysed = [LABEL_DESCRIPTIONS.get(lb, f"0x{lb:02X}")
+                    for lb in (0xDF, 0xE0, 0xE1, 0xE2)
+                    if lb in blocks and lb not in params_by_label]
+    notes = []
+    if software_only:
+        notes.append("Sem metadados do aparelho, analisado no modo somente software "
+                     "(menor concordância): " + ", ".join(software_only) + ".")
+    if not_analysed:
+        notes.append("Sinal sem resposta mensurável, parâmetros não calculados: "
+                     + ", ".join(not_analysed) + ".")
+    if notes:
+        c.setFont("Helvetica-Oblique", 7)
+        c.setFillColorRGB(*COLOR_RED)
+        for note in notes:
+            for line in _wrap_text(note, CONTENT_WIDTH, "Helvetica-Oblique", 7, c):
+                c.drawString(MARGIN_LEFT, y, line)
+                y -= 8
+        y -= 3
 
     # ================================================================
     # 6. METHOD TEXT + CLASSIFICATION TABLE (left) + RADAR CHART (right)
@@ -207,14 +244,15 @@ def generate_report_pdf(
 
     # Right: bilateral radar chart (rendered square to avoid distortion)
     radar_gap = 10
-    radar_size_pt = 115  # square: same width and height
+    radar_size_pt = 108  # square: same width and height
     radar_size_in = radar_size_pt / 72
     radar_x = MARGIN_LEFT + left_w + radar_gap + (CONTENT_WIDTH - left_w - radar_gap - radar_size_pt) / 2
 
     radar_png = render_bilateral_radar(params_by_label, radar_size_in, radar_size_in, dpi)
     if radar_png:
         c.drawImage(ImageReader(io.BytesIO(radar_png)), radar_x,
-                     y_section6_start - radar_size_pt, radar_size_pt, radar_size_pt)
+                    y_section6_start - radar_size_pt, radar_size_pt, radar_size_pt,
+                    preserveAspectRatio=True, anchor='c')
 
     y_after_right = y_section6_start - radar_size_pt if radar_png else y_section6_start
     y = min(y_after_class, y_after_right) - 4
@@ -227,38 +265,29 @@ def generate_report_pdf(
     # ================================================================
     # 7. COMPLAINTS
     # ================================================================
+    flow.y = y
     if complaints:
-        c.setFont("Helvetica-Bold", FONT_BODY)
-        c.setFillColorRGB(*COLOR_BLACK)
-        c.drawString(MARGIN_LEFT, y, "Queixas:")
-        y -= 11
-        c.setFont("Helvetica", FONT_BODY)
-        for line in _wrap_text(complaints, CONTENT_WIDTH, "Helvetica", FONT_BODY, c):
-            c.drawString(MARGIN_LEFT, y, line)
-            y -= 10
-        y -= 3
+        flow.heading("Queixas:")
+        flow.text(complaints)
 
     # ================================================================
     # 8. DIAGNOSIS
     # ================================================================
     if diagnosis_text:
-        c.setFont("Helvetica-Bold", FONT_BODY)
-        c.setFillColorRGB(*COLOR_BLACK)
-        c.drawString(MARGIN_LEFT, y, "Diagnóstico:")
-        y -= 11
-        c.setFont("Helvetica", FONT_BODY)
-        for para in diagnosis_text.split("\n\n"):
-            for line in _wrap_text(para.strip(), CONTENT_WIDTH, "Helvetica", FONT_BODY, c):
-                c.drawString(MARGIN_LEFT, y, line)
-                y -= 10
-            y -= 3
+        flow.heading("Diagnóstico:")
+        flow.text(diagnosis_text)
 
     # ================================================================
     # 9. SIGNATURE
     # ================================================================
     if doctor_name:
-        sig_y = max(y - 25, MARGIN_BOTTOM + 35)
+        # Espaço para a rubrica: 25 pt quando cabe, encolhendo até 10 pt antes
+        # de mandar a assinatura sozinha para outra página.
+        flow.ensure_space(14)
+        gap = min(25.0, max(10.0, flow.y - _TEXT_FLOOR - 4))
+        sig_y = flow.y - gap
         c.setStrokeColorRGB(*COLOR_BLACK)
+        c.setLineWidth(0.5)
         c.line(MARGIN_LEFT + 100, sig_y, MARGIN_LEFT + 350, sig_y)
         sig_y -= 10
         c.setFont("Helvetica", FONT_BODY)
@@ -268,17 +297,68 @@ def generate_report_pdf(
             sig_text += f" - CRM {doctor_crm}"
         c.drawCentredString(MARGIN_LEFT + 225, sig_y, sig_text)
 
-    # ================================================================
-    # 10. BIBLIOGRAPHY (footer)
-    # ================================================================
-    bib_y = MARGIN_BOTTOM + 10
+    c.save()
+
+
+# Abaixo desta altura ficam a referência bibliográfica e o aviso do rodapé.
+_TEXT_FLOOR = MARGIN_BOTTOM + 18
+
+
+class _TextFlow:
+    """Escreve texto corrido de cima para baixo, abrindo página nova quando acaba o espaço."""
+
+    def __init__(self, c: Canvas, running_header: str):
+        self.c = c
+        self.running_header = running_header
+        self.y = PAGE_HEIGHT - MARGIN_TOP
+        self.page = 1
+
+    def ensure_space(self, needed: float):
+        if self.y - needed >= _TEXT_FLOOR:
+            return
+        c = self.c
+        c.showPage()
+        self.page += 1
+        _draw_page_furniture(c)
+        # Página de continuação precisa dizer de quem é o laudo.
+        c.setFont("Helvetica", FONT_SMALL)
+        c.setFillColorRGB(*COLOR_GRAY)
+        c.drawString(MARGIN_LEFT, PAGE_HEIGHT - MARGIN_TOP, self.running_header)
+        c.drawRightString(PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - MARGIN_TOP,
+                          f"Página {self.page}")
+        self.y = PAGE_HEIGHT - MARGIN_TOP - 18
+
+    def heading(self, title: str):
+        self.ensure_space(11 + 10)  # título nunca fica sozinho no pé da página
+        self.c.setFont("Helvetica-Bold", FONT_BODY)
+        self.c.setFillColorRGB(*COLOR_BLACK)
+        self.c.drawString(MARGIN_LEFT, self.y, title)
+        self.y -= 11
+
+    def text(self, text: str):
+        """Texto com as quebras de linha de quem escreveu; linha em branco separa parágrafos."""
+        c = self.c
+        for raw_line in text.replace("\r\n", "\n").split("\n"):
+            if not raw_line.strip():
+                self.y -= 3
+                continue
+            for line in _wrap_text(raw_line.strip(), CONTENT_WIDTH, "Helvetica", FONT_BODY, c):
+                self.ensure_space(10)
+                # a fonte é refeita a cada linha: uma página nova zera o estado
+                c.setFont("Helvetica", FONT_BODY)
+                c.setFillColorRGB(*COLOR_BLACK)
+                c.drawString(MARGIN_LEFT, self.y, line)
+                self.y -= 10
+        self.y -= 3
+
+
+def _draw_page_furniture(c: Canvas):
+    """Aviso de pesquisa no topo e no rodapé, e a referência, em toda página."""
+    _draw_research_notice(c, PAGE_WIDTH / 2, PAGE_HEIGHT - 24)
     c.setFont("Helvetica-Oblique", 6)
     c.setFillColorRGB(*COLOR_GRAY)
-    c.drawString(MARGIN_LEFT, bib_y, f"Ref: {BIBLIOGRAPHY}")
-
-    _draw_research_notice(c, w / 2, MARGIN_BOTTOM - 8)
-
-    c.save()
+    c.drawString(MARGIN_LEFT, MARGIN_BOTTOM + 4, f"Ref: {BIBLIOGRAPHY}")
+    _draw_research_notice(c, PAGE_WIDTH / 2, MARGIN_BOTTOM - 8)
 
 
 def _draw_research_notice(c: Canvas, x_center: float, y: float):
@@ -335,7 +415,7 @@ def _draw_params_table(c: Canvas, y: float, params: Dict,
             p = params.get(lb)
             val = getattr(p, attr, None) if p else None
             if val is not None:
-                text = str(int(val)) if attr in ("Fo", "Ti") else str(val)
+                text = str(int(round(val))) if attr in ("Fo", "Ti") else f"{val:.1f}"
                 is_abnormal = False
                 if attr == "To" and classify_channel(val) != VenousGrade.NORMAL:
                     is_abnormal = True
@@ -427,7 +507,8 @@ def _draw_advanced_analysis(c: Canvas, y: float, params: Dict) -> float:
                     severity = " (muito significativa)"
                 elif pct > 20:
                     severity = " (significativa)"
-                parts.append(f"{label}: MIE {val_mie}{unit} vs MID {val_mid}{unit} = {pct}%{severity}")
+                parts.append(f"{label}: MIE {val_mie:.1f}{unit} vs MID {val_mid:.1f}{unit}"
+                             f" = {pct:.1f}%{severity}")
             lines.append(("Assimetria bilateral: ", parts))
 
     # Tourniquet effect
@@ -440,12 +521,11 @@ def _draw_advanced_analysis(c: Canvas, y: float, params: Dict) -> float:
             to_pct = eff.get("To_pct")
             if to_pct is not None:
                 sign = "+" if to_pct >= 0 else ""
-                if abs(to_pct) > 15:
-                    interp = "melhora" if to_pct > 0 else "piora"
-                else:
-                    interp = "sem alteração significativa"
+                # Mesma regra do texto do diagnóstico e da tela.
+                interp = TOURNIQUET_LABEL[tourniquet_comparison(p_sem.To, p_com.To)]
                 tq_parts.append(
-                    f"{limb}: To {p_sem.To}s \u2192 {p_com.To}s ({sign}{to_pct}%) {interp}"
+                    f"{limb}: To {p_sem.To:.1f}s \u2192 {p_com.To:.1f}s "
+                    f"({sign}{to_pct:.1f}%) {interp}"
                 )
     if tq_parts:
         lines.append(("Efeito do garrote: ", tq_parts))

@@ -27,6 +27,7 @@ The Elcat Vasoquant 1000 is a digital photoplethysmography (D-PPG) device used f
 - **3 novel analyses** — exponential time constant (tau), bilateral asymmetry index, quantified tourniquet effect
 - **Patient management** — SQLite database with exam history
 - **PDF reports** — research reports with waveforms, parameter tables and radar charts
+- **Research-use notice** — shown in the app window, in the About dialog and on every PDF report
 - **Standalone executable** — ~88 MB, no Python required
 
 ### Diagnostic Parameters
@@ -95,6 +96,16 @@ pyinstaller dppg_manager.spec --clean --noconfirm
 
 The database is stored in `~/Documents/DPPG Manager/`.
 
+### Running the Tests
+
+```bash
+pip install pytest pypdf
+python -m pytest tests
+```
+
+The tests use synthetic signals only. Set `DPPG_MANAGER_DB=/path/to/file.db` to run the
+application against a throwaway database instead of the real one.
+
 ## Hardware Setup
 
 ### Vasoquant 1000
@@ -116,7 +127,8 @@ A serial-to-WiFi bridge (e.g., TGY Cyber WS1C) enables wireless connectivity:
 
 ### Communication Protocol
 
-The software receives data through the device's printer-emulation export protocol:
+The software receives data through the device's printer-emulation export protocol
+(RS-232, 9600 baud, 8N2, or the same stream over a WiFi-to-serial bridge):
 
 1. Device sends **DLE** (0x10) to check if "printer" is online
 2. Software responds with **ACK** (0x06)
@@ -136,8 +148,9 @@ The parameter definitions were derived from analysis of the original software an
 
 The five standard parameters were validated against the official Vasoscreen
 reports, with 95% confidence intervals. Agreement was assessed on the 37 captured
-measurements for which the raw signal was available; a reference cohort of 226
-reports (57 patients) was used for the descriptive statistics.
+measurements for which the raw signal was available (reported 2023 to 2026); a
+reference cohort of 226 reports from 57 patients (reported 2014 to 2026) was used
+for the descriptive statistics.
 
 | Mode | Mean Error (95% CI) | Grade Agreement (95% CI) |
 |------|:----------:|:---------------:|
@@ -152,7 +165,7 @@ that lack metadata. The full validation is reproducible from the released
 scripts:
 
 ```bash
-python3 validation/run_validation.py      # accuracy + 95% CIs for every reported figure
+python3 validation/run_validation.py      # agreement + 95% CIs for every reported figure
 python3 validation/to_recoverability.py   # shows the refilling-time endpoint is device/operator-supplied
 ```
 
@@ -178,6 +191,10 @@ Expresses tourniquet response as percentage change:
 
 - Positive (improvement) = superficial venous reflux
 - Negative (worsening) = deep venous insufficiency
+
+A change counts as significant only when the absolute To difference exceeds 3 s **and** the
+relative change exceeds 15%. The same rule drives the diagnosis text, the on-screen panel
+and the PDF.
 
 ## Project Structure
 
@@ -209,6 +226,7 @@ dppg/
 │   └── db/
 │       └── schema.py             # SQLAlchemy database schema
 ├── validation/                   # Reproducible validation harness
+├── tests/                        # Automated tests (synthetic signals only)
 └── dppg_reader.py                # Legacy standalone reader
 ```
 

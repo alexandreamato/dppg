@@ -7,11 +7,10 @@ para extrair os parâmetros quantitativos da curva PPG.
 MÉTODO: definições dos parâmetros derivadas da análise do software original e
 implementadas de forma independente (nenhum código original é reproduzido):
 
-- To: Tempo entre pico e endpoint de recuperação (threshold ~97%)
-      No original: To = (end_marker - peak) / sr (markers do hardware)
-      Na nossa implementação: endpoint via threshold crossing a 3%
+- To: Tempo entre pico e endpoint de recuperação
+      Com metadados: endpoint informado pelo aparelho
+      Sem metadados: endpoint via threshold crossing a 3%
 - Th: Tempo até 50% de recuperação (threshold crossing)
-      Limiar de 50% da amplitude (divisão inteira por 2 no original)
 - Ti: Extrapolação linear adaptativa do slope inicial de recuperação
       NÃO usa threshold crossing. Usa janela de 3s ou 6s.
 - Vo: Amplitude relativa ao baseline: (peak - baseline) / baseline × 100
@@ -110,7 +109,7 @@ def calculate_parameters(block: PPGBlock) -> Optional[PPGParameters]:
 
     Vo = (amplitude_vo / initial_baseline) * 100.0
 
-    if Vo < 0.5:
+    if Vo < AnalysisParams.MIN_AMPLITUDE:
         return None
 
     # ================================================================
@@ -292,7 +291,7 @@ def _calculate_ti(
     # Extrapolação linear: Ti = janela × amplitude / queda
     Ti = window_periods * amplitude / denominator
 
-    # Cap em 120 segundos (como o Vasoview faz)
+    # Teto de 120 segundos
     if Ti > AnalysisParams.TI_MAX_SECONDS:
         Ti = AnalysisParams.TI_MAX_SECONDS
 
@@ -473,9 +472,15 @@ def _calculate_tau(
         def exp_decay(t, A, tau, C):
             return A * np.exp(-t / tau) + C
 
-        popt, _ = curve_fit(exp_decay, t, y, p0=[A0, tau0, baseline], maxfev=5000)
-        tau = abs(popt[1])
-        if tau < 0.5 or tau > 200:
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # overflow/covariância durante a busca
+            popt, _ = curve_fit(exp_decay, t, y, p0=[A0, tau0, baseline], maxfev=5000)
+        amplitude, tau = float(popt[0]), float(popt[1])
+        # Só um decaimento de verdade (A > 0, τ > 0) descreve reenchimento. Um
+        # ajuste com τ negativo é uma curva crescente; devolver |τ| daria um
+        # número com cara de válido para um sinal que não decai.
+        if not np.isfinite(tau) or amplitude <= 0 or tau < 0.5 or tau > 200:
             return None
         return round(tau, 1)
     except Exception:
@@ -535,9 +540,7 @@ def get_diagnostic_zone(To: float, Vo: float) -> str:
     """
     Determina a zona diagnóstica para um ponto (To, Vo).
 
-    Baseado nos critérios do Vasoview:
-    - VRT Normal: > 25 segundos
-    - VRT Anormal: < 25 segundos
+    Mesmos limiares de classify_channel e classify_pump.
 
     Args:
         To: Tempo de reenchimento venoso (s)
