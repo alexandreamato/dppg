@@ -6,6 +6,10 @@ import os
 
 block_cipher = None
 
+# Stripping symbols saves space on macOS and Linux. On Windows it damages the
+# DLLs and the application stops at an "Error" box before it starts.
+STRIP = sys.platform != 'win32'
+
 # Aggressive exclusions — Anaconda bundles too much
 EXCLUDES = [
     # ML/AI
@@ -89,7 +93,7 @@ exe = EXE(
     name='DPPG Manager',
     debug=False,
     bootloader_ignore_signals=False,
-    strip=True,
+    strip=STRIP,
     upx=False,
     console=False,
     disable_windowed_traceback=False,
@@ -104,7 +108,7 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    strip=True,
+    strip=STRIP,
     upx=False,
     upx_exclude=[],
     name='DPPG Manager',
@@ -118,8 +122,8 @@ if sys.platform == 'darwin':
         bundle_identifier='br.com.amato.dppg-manager',
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.1.1',
-            'CFBundleVersion': '1.1.1',
+            'CFBundleShortVersionString': '1.2.0',
+            'CFBundleVersion': '1.2.0',
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },

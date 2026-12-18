@@ -30,6 +30,16 @@ The Elcat Vasoquant 1000 is a digital photoplethysmography (D-PPG) device used f
 - **Research-use notice** — shown in the app window, in the About dialog and on every PDF report
 - **Standalone executable** — ~88 MB, no Python required
 
+### Capturing an Exam
+
+Every curve exported by the device appears as a row, already filed under the channel
+(limb, with or without tourniquet) the device sent. Selecting a row shows its curve.
+When a measurement was repeated, the newest one takes the channel and the earlier one
+is left out; one click files any block under another channel or leaves it out of the
+exam. The converter address that worked is remembered for the next session.
+
+The report can be saved as PDF or sent straight to a printer.
+
 ### Diagnostic Parameters
 
 | Parameter | Description | Unit |

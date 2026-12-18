@@ -1,8 +1,13 @@
 """Report editor screen - complaints, diagnosis text, and PDF generation."""
 
+import atexit
+import os
+import re
+import shutil
+import sys
+import tempfile
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-import re
 from typing import Optional, Callable, Dict
 
 from ..db.operations import DatabaseOps
@@ -10,6 +15,7 @@ from ..db.schema import Exam, Patient
 from ..models import PPGBlock
 from ..analysis import calculate_parameters
 from ..diagnosis.text_generator import generate_diagnosis
+from ..report import printing
 from ..report.pdf_generator import generate_report_pdf
 
 
@@ -62,6 +68,7 @@ class ReportEditorView(ttk.Frame):
 
         ttk.Button(bottom, text="Salvar Textos", command=self._save_texts).pack(side=tk.LEFT, padx=5)
         ttk.Button(bottom, text="Gerar PDF", command=self._generate_pdf).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(bottom, text="Imprimir Laudo", command=self._print_report).pack(side=tk.RIGHT, padx=5)
 
     def load_exam(self, exam: Exam, patient: Patient, blocks: Dict[int, PPGBlock]):
         """Load exam data for report editing."""
@@ -139,6 +146,30 @@ class ReportEditorView(ttk.Frame):
             messagebox.showinfo("Salvo", "Textos salvos.", parent=self)
         return True
 
+    def _write_pdf(self, filepath: str) -> None:
+        """Write the report for the texts now on screen."""
+        settings = self.db.get_all_settings()
+        dob_str = (self.patient.date_of_birth.strftime("%d/%m/%Y")
+                   if self.patient.date_of_birth else "")
+        generate_report_pdf(
+            filepath=filepath,
+            patient_name=self.patient.full_name,
+            patient_dob=dob_str,
+            patient_gender=self.patient.gender,
+            patient_id=self.patient.id_number,
+            exam_date=self.exam.exam_date,
+            blocks=self.blocks,
+            complaints=self.complaints_text.get("1.0", tk.END).strip(),
+            diagnosis_text=self.diagnosis_text.get("1.0", tk.END).strip(),
+            clinic_name=settings.get("clinic_name", ""),
+            clinic_id=settings.get("clinic_id", ""),
+            doctor_name=settings.get("doctor_name", ""),
+            doctor_crm=settings.get("doctor_crm", ""),
+            report_title=settings.get("report_title", "D-PPG"),
+            report_app_line=settings.get("report_app_line",
+                                         "D-PPG Digital Photoplethysmography"),
+        )
+
     def _generate_pdf(self):
         """Generate PDF report."""
         if not self.exam or not self.patient:
@@ -160,34 +191,110 @@ class ReportEditorView(ttk.Frame):
             return
 
         try:
-            settings = self.db.get_all_settings()
-            dob_str = (self.patient.date_of_birth.strftime("%d/%m/%Y")
-                       if self.patient.date_of_birth else "")
-
-            generate_report_pdf(
-                filepath=filepath,
-                patient_name=self.patient.full_name,
-                patient_dob=dob_str,
-                patient_gender=self.patient.gender,
-                patient_id=self.patient.id_number,
-                exam_date=self.exam.exam_date,
-                blocks=self.blocks,
-                complaints=self.complaints_text.get("1.0", tk.END).strip(),
-                diagnosis_text=self.diagnosis_text.get("1.0", tk.END).strip(),
-                clinic_name=settings.get("clinic_name", ""),
-                clinic_id=settings.get("clinic_id", ""),
-                doctor_name=settings.get("doctor_name", ""),
-                doctor_crm=settings.get("doctor_crm", ""),
-                report_title=settings.get("report_title", "D-PPG"),
-                report_app_line=settings.get("report_app_line",
-                                             "D-PPG Digital Photoplethysmography"),
-            )
+            self._write_pdf(filepath)
             messagebox.showinfo("PDF Gerado", f"Laudo salvo em:\n{filepath}", parent=self)
         except Exception as e:
             messagebox.showerror("Erro", f"Erro ao gerar PDF:\n{e}", parent=self)
+
+    def _print_report(self):
+        """Print the report without having to save a PDF first."""
+        if not self.exam or not self.patient:
+            return
+        if not self._save_texts(confirm=False):
+            return
+
+        printer, copies = None, 1
+        if printing.can_choose_printer():
+            choice = PrintDialog.ask(self)
+            if choice is None:
+                return
+            printer, copies = choice
+        elif not messagebox.askokcancel(
+                "Imprimir laudo", "Enviar o laudo para a impressora padrão?", parent=self):
+            return
+
+        # The report holds patient data: it goes to a private temporary folder
+        # and is removed as soon as the print system has taken its copy.
+        folder = tempfile.mkdtemp(prefix="dppg-laudo-")
+        path = os.path.join(folder, "laudo.pdf")
+        keep = sys.platform == "win32"   # o Windows lê o arquivo depois, sozinho
+        try:
+            self._write_pdf(path)
+            printing.print_pdf(path, printer, copies)
+        except Exception as e:
+            keep = False
+            messagebox.showerror("Erro", f"O laudo não foi impresso:\n{e}", parent=self)
+            return
+        finally:
+            if keep:
+                atexit.register(shutil.rmtree, folder, True)
+            else:
+                shutil.rmtree(folder, ignore_errors=True)
+        where = f" em {printer}" if printer else ""
+        messagebox.showinfo("Imprimir laudo", f"Laudo enviado para impressão{where}.",
+                            parent=self)
 
     def _go_back(self):
         if not self.confirm_leave():
             return
         if self.on_back:
             self.on_back()
+
+
+class PrintDialog(tk.Toplevel):
+    """Choice of printer and number of copies."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title("Imprimir laudo")
+        self.transient(parent.winfo_toplevel())
+        self.resizable(False, False)
+        self.result = None
+
+        printers = printing.list_printers()
+        default = printing.default_printer()
+        frame = ttk.Frame(self, padding=15)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(frame, text="Impressora:").grid(row=0, column=0, sticky="w", pady=4)
+        self.printer_var = tk.StringVar(
+            value=default if default in printers else (printers[0] if printers else ""))
+        self.printer_combo = ttk.Combobox(frame, textvariable=self.printer_var,
+                                          values=printers, state="readonly", width=34)
+        self.printer_combo.grid(row=0, column=1, padx=8, pady=4)
+
+        ttk.Label(frame, text="Cópias:").grid(row=1, column=0, sticky="w", pady=4)
+        self.copies_var = tk.StringVar(value="1")
+        ttk.Spinbox(frame, from_=1, to=20, textvariable=self.copies_var,
+                    width=5).grid(row=1, column=1, sticky="w", padx=8, pady=4)
+
+        if not printers:
+            ttk.Label(frame, text="Nenhuma impressora encontrada neste computador.",
+                      foreground="red").grid(row=2, column=0, columnspan=2, pady=4)
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=3, column=0, columnspan=2, pady=(12, 0), sticky="e")
+        ttk.Button(buttons, text="Cancelar", command=self.destroy).pack(side=tk.RIGHT, padx=4)
+        self.print_btn = ttk.Button(buttons, text="Imprimir", command=self._accept,
+                                    state=tk.NORMAL if printers else tk.DISABLED)
+        self.print_btn.pack(side=tk.RIGHT, padx=4)
+        self.bind("<Return>", lambda e: self._accept())
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _accept(self):
+        if not self.printer_var.get():
+            return
+        try:
+            copies = max(1, min(20, int(self.copies_var.get())))
+        except ValueError:
+            copies = 1
+        self.result = (self.printer_var.get(), copies)
+        self.destroy()
+
+    @classmethod
+    def ask(cls, parent):
+        """Show the dialog; returns (printer, copies) or None if cancelled."""
+        dialog = cls(parent)
+        dialog.grab_set()
+        parent.wait_window(dialog)
+        return dialog.result

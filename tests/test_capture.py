@@ -121,27 +121,111 @@ def block(label, number):
     return b
 
 
-def test_saving_a_selection_keeps_the_other_blocks(screen):
-    view, db, patient, saved, shown, _ = screen
-    for i, label in enumerate([0xE2, 0xE1, 0xE2, 0xE1]):   # two exams in a row
+def saved_as(view):
+    return [view._assigned[id(b)] for b in view._pending_blocks]
+
+
+def rows(view):
+    return [view.blocks_tree.item(i, "values") for i in view.blocks_tree.get_children()]
+
+
+def test_blocks_start_under_the_channel_the_device_sent(screen):
+    view, *_ = screen
+    for i, label in enumerate([0xE1, 0xE2, 0xDF, 0xE0]):
         view._add_block(block(label, 10 + i))
-    view.blocks_listbox.selection_set(0, 1)
+    assert saved_as(view) == [0xE1, 0xE2, 0xDF, 0xE0]
+    assert [r[5] for r in rows(view)] == ["MID s/ Tq", "MID c/ Tq", "MIE s/ Tq", "MIE c/ Tq"]
+    assert rows(view)[0][1:5] == ("#10", "MID s/ Tq", "25.0", "7.5")
+    assert view.blocks_hint.cget("text") == ""
+
+
+def test_repeated_measurement_keeps_the_newest_and_can_be_switched_back(screen):
+    view, db, patient, saved, _, answers = screen
+    for i, label in enumerate([0xE1, 0xE1, 0xE2]):         # MID s/ Tq done twice
+        view._add_block(block(label, 10 + i))
+    assert saved_as(view) == [None, 0xE1, 0xE2]
+    assert rows(view)[0][5] == "não salvar"
+    assert "1 bloco(s) fora do exame" in view.blocks_hint.cget("text")
+
+    view.blocks_tree.selection_set("0")                    # the first one was the good one
+    view._assign_selected(0xE1)
+    assert saved_as(view) == [0xE1, None, 0xE2]
+
+    answers["yes"] = True                                   # discard what was left out
     view._save_exam()
-    assert [b.exam_number for b in view._pending_blocks] == [12, 13]
-    assert view.blocks_listbox.size() == 2
-    assert saved == [] and "Ainda há 2" in shown[-1]       # stays on the screen
-    view._save_exam()                                       # no selection: the rest
-    assert view._pending_blocks == [] and len(saved) == 1
-    assert [len(e.channels) for e in db.list_exams(patient.id)] == [2, 2]
+    (exam,) = db.list_exams(patient.id)
+    assert sorted((c.label_byte, c.exam_number) for c in exam.channels) == [(0xE1, 10), (0xE2, 12)]
+    assert view._pending_blocks == [] and saved == [exam]
+
+
+def test_block_recorded_under_the_wrong_channel_can_be_moved(screen):
+    view, db, patient, saved, _, _ = screen
+    view._add_block(block(0xE1, 10))                       # really the left leg
+    view._add_block(block(0xDF, 11))                       # really the right leg
+    view.blocks_tree.selection_set("0")
+    view._assign_selected(0xDF)                            # takes the channel from block 2
+    assert saved_as(view) == [0xDF, None]
+    view.blocks_tree.selection_set("1")
+    view._assign_selected(0xE1)
+    assert saved_as(view) == [0xDF, 0xE1]
+    view._save_exam()
+    (exam,) = db.list_exams(patient.id)
+    assert sorted((c.label_byte, c.exam_number) for c in exam.channels) == [(0xDF, 10), (0xE1, 11)]
+    assert {c.label_byte: c.label_desc for c in exam.channels} == {0xDF: "MIE s/ Tq",
+                                                                  0xE1: "MID s/ Tq"}
+
+
+def test_blocks_left_out_stay_when_the_user_says_so(screen):
+    view, db, patient, saved, _, answers = screen
+    view._add_block(block(0xE1, 10))
+    view._add_block(block(0xE1, 11))
+    answers["yes"] = False                                  # do not discard
+    view._save_exam()
+    assert [b.exam_number for b in view._pending_blocks] == [10]
+    assert saved == [] and len(db.list_exams(patient.id)) == 1
+
+
+def test_nothing_marked_to_save(screen):
+    view, db, patient, _, shown, _ = screen
+    view._add_block(block(0xE1, 10))
+    view._assign_selected(None)
+    view._save_exam()
+    assert db.list_exams(patient.id) == [] and "Nenhum bloco está marcado" in shown[-1]
+
+
+def test_unknown_channel_is_left_out_until_assigned(screen):
+    view, *_ = screen
+    view._add_block(block(0xDE, 10))
+    assert saved_as(view) == [None] and rows(view)[0][2] == "Canal 5"
+    view._assign_selected(0xE0)
+    assert saved_as(view) == [0xE0]
 
 
 def test_block_arriving_during_the_save_is_kept(screen):
-    view, db, patient, saved, _, _ = screen
+    view, db, patient, saved, shown, _ = screen
     view._add_block(block(0xE2, 10))
     view._events.put(("block", block(0xE1, 11)))            # still in the queue
     view._save_exam()
     assert [b.exam_number for b in view._pending_blocks] == [11]
-    assert saved == []
+    assert saved == [] and "Chegaram mais 1" in shown[-1]
+
+
+def test_address_that_worked_is_remembered(screen, tmp_path):
+    view, db, *_ = screen
+
+    class Live:
+        connected, host, port = True, "10.0.0.7", 2101
+
+        def disconnect(self):
+            pass
+
+    view._events.put(("connected", Live()))
+    view._drain_events()
+    assert (db.get_setting("conn_ip"), db.get_setting("conn_port")) == ("10.0.0.7", "2101")
+    from src.gui.capture_view import CaptureView
+    again = CaptureView(view.master, db)
+    assert (again.ip_var.get(), again.port_var.get()) == ("10.0.0.7", "2101")
+    again.destroy()
 
 
 def test_leaving_asks_about_unsaved_blocks(screen):
@@ -167,3 +251,49 @@ def test_connection_closed_right_after_connecting_is_not_shown_as_connected(scre
     view._drain_events()
     assert view.connection is None
     assert view.status_label.cget("text") == "Desconectado"
+
+
+def test_report_is_printed_from_a_temporary_file_that_is_removed(tmp_path, monkeypatch):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    from tkinter import messagebox
+    from src.gui import report_editor
+    from src.report import printing
+    shown = []
+    for name in ("showinfo", "showerror"):
+        monkeypatch.setattr(messagebox, name, lambda *a, **k: shown.append(a[1]))
+    monkeypatch.setattr(printing, "can_choose_printer", lambda: True)
+    monkeypatch.setattr(report_editor.PrintDialog, "ask", classmethod(lambda cls, p: ("Sala_1", 2)))
+    sent = []
+
+    def fake_print(path, printer, copies):
+        with open(path, "rb") as f:
+            sent.append((path, printer, copies, f.read(5)))
+    monkeypatch.setattr(printing, "print_pdf", fake_print)
+
+    db = DatabaseOps(str(tmp_path / "t.db"))
+    patient = db.add_patient("Teste", "Paciente")
+    exam = db.save_exam_with_blocks(patient.id, [block(0xE1, 10)], date(2026, 1, 2))
+    view = report_editor.ReportEditorView(root, db)
+    view.load_exam(exam, patient, {0xE1: db.channel_to_block(exam.channels[0])})
+    view.diagnosis_text.insert("end", " Texto novo.")
+    view._print_report()
+
+    (path, printer, copies, head), = sent
+    assert (printer, copies, head) == ("Sala_1", 2, b"%PDF-")
+    assert not os.path.exists(path)                         # patient data not left behind
+    assert "Texto novo." in db.get_exam(exam.id).diagnosis_text   # texts saved first
+    assert "Sala_1" in shown[-1]
+
+    def refuse(path, printer, copies):
+        raise RuntimeError("printer is offline")
+    monkeypatch.setattr(printing, "print_pdf", refuse)
+    view._print_report()
+    assert "offline" in shown[-1]
+    view.destroy()
+    root.destroy()
+    db.close()

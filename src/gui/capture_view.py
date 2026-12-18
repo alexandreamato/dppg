@@ -9,11 +9,16 @@ from typing import Optional, Callable, List
 
 from ..db.operations import DatabaseOps
 from ..db.schema import Exam, Patient
-from ..analysis import hardware_metadata_usable
+from ..analysis import hardware_metadata_usable, calculate_parameters
 from ..capture.connection import TCPConnection
 from ..capture.receiver import DataReceiver
 from ..models import PPGBlock
-from ..config import DEFAULT_HOST, DEFAULT_PORT
+from ..config import DEFAULT_HOST, DEFAULT_PORT, LABEL_DESCRIPTIONS
+from .widgets import PPGCanvas
+
+# The four channels of an exam, in the order they are usually recorded.
+EXAM_CHANNELS = (0xE1, 0xE2, 0xDF, 0xE0)   # MID s/ Tq, MID c/ Tq, MIE s/ Tq, MIE c/ Tq
+NOT_SAVED = "não salvar"
 
 # How often the GUI thread collects what the network thread produced (ms).
 POLL_INTERVAL_MS = 100
@@ -38,6 +43,10 @@ class CaptureView(ttk.Frame):
         self.on_exam_saved: Optional[Callable[[Exam], None]] = None
 
         self._pending_blocks: List[PPGBlock] = []
+        # Channel each pending block will be saved as (None = left out of the
+        # exam), and its parameters, both keyed by id(block).
+        self._assigned = {}
+        self._params = {}
         self._events: "queue.Queue" = queue.Queue()
         self._connecting = False
         self._closing = False
@@ -75,26 +84,63 @@ class CaptureView(ttk.Frame):
 
         # Log
         log_frame = ttk.LabelFrame(self, text="Log de Comunicação", padding=5)
-        log_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+        log_frame.pack(fill=tk.X, padx=10, pady=5)
 
-        self.log_text = scrolledtext.ScrolledText(log_frame, height=8, font=("Courier", 9))
+        self.log_text = scrolledtext.ScrolledText(log_frame, height=5, font=("Courier", 9))
         self.log_text.pack(fill=tk.BOTH, expand=True)
         self.log_text.tag_config("info", foreground="blue")
         self.log_text.tag_config("block", foreground="purple")
         self.log_text.tag_config("error", foreground="red")
 
-        # Blocks list
-        blocks_frame = ttk.LabelFrame(
-            self, text="Blocos Recebidos (selecione para salvar só alguns)", padding=5)
+        # Blocks: one row per curve received, and the channel it will be saved as
+        blocks_frame = ttk.LabelFrame(self, text="Blocos Recebidos", padding=5)
         blocks_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
 
-        self.blocks_listbox = tk.Listbox(blocks_frame, height=6, font=("Courier", 10),
-                                         selectmode=tk.EXTENDED)
-        self.blocks_listbox.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
+        # Curve of the selected block, to tell a good measurement from a failed
+        # one. Fixed width, so the table cannot squeeze it.
+        right = ttk.Frame(blocks_frame, width=440)
+        right.pack(side=tk.RIGHT, fill=tk.Y, padx=(10, 0))
+        right.pack_propagate(False)
+        self.preview_label = ttk.Label(right, text="Selecione um bloco para ver a curva",
+                                       font=("Helvetica", 10), wraplength=430, justify="left")
+        self.preview_label.pack(anchor="w")
+        self.preview = PPGCanvas(right, height=200)
+        self.preview.pack(fill=tk.BOTH, expand=True)
 
-        sb = ttk.Scrollbar(blocks_frame, orient=tk.VERTICAL, command=self.blocks_listbox.yview)
-        sb.pack(side=tk.RIGHT, fill=tk.Y)
-        self.blocks_listbox.config(yscrollcommand=sb.set)
+        left = ttk.Frame(blocks_frame)
+        left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        columns = ("n", "exam", "sent", "to", "vo", "save")
+        self.blocks_tree = ttk.Treeview(left, columns=columns, show="headings",
+                                        height=6, selectmode="browse")
+        for col, title, width, anchor in (
+                ("n", "Bloco", 45, "center"), ("exam", "Nº", 55, "center"),
+                ("sent", "Enviado como", 105, "center"), ("to", "To (s)", 55, "center"),
+                ("vo", "Vo (%)", 55, "center"), ("save", "Salvar como", 110, "center")):
+            self.blocks_tree.heading(col, text=title)
+            self.blocks_tree.column(col, width=width, anchor=anchor)
+        self.blocks_tree.tag_configure("left_out", foreground="#999999")
+        self.blocks_tree.tag_configure("changed", foreground="#b35900")
+        self.blocks_tree.pack(fill=tk.BOTH, expand=True)
+        self.blocks_tree.bind("<<TreeviewSelect>>", lambda e: self._show_selected_block())
+
+        ttk.Label(left, text="Salvar o bloco selecionado como:").pack(anchor="w", pady=(6, 2))
+        assign = ttk.Frame(left)
+        assign.pack(fill=tk.X)
+        self._assign_buttons = []
+        for label in EXAM_CHANNELS:
+            b = ttk.Button(assign, text=LABEL_DESCRIPTIONS[label], width=8,
+                           command=lambda lb=label: self._assign_selected(lb))
+            b.pack(side=tk.LEFT, padx=2)
+            self._assign_buttons.append(b)
+        b = ttk.Button(assign, text="Não salvar", width=10,
+                       command=lambda: self._assign_selected(None))
+        b.pack(side=tk.LEFT, padx=(10, 2))
+        self._assign_buttons.append(b)
+
+        self.blocks_hint = ttk.Label(left, text="", foreground="#b35900", wraplength=600,
+                                     justify="left")
+        self.blocks_hint.pack(fill=tk.X, pady=(4, 0))
 
         # Save section
         save_frame = ttk.LabelFrame(self, text="Salvar Exame", padding=10)
@@ -176,6 +222,14 @@ class CaptureView(ttk.Frame):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _remember_connection(self, connection):
+        """An address that worked is the one to offer next time."""
+        try:
+            self.db.set_settings({"conn_ip": connection.host,
+                                  "conn_port": str(connection.port)})
+        except Exception as exc:
+            self._log(f"Não foi possível guardar o endereço: {exc}", "error")
+
     def _disconnect(self, log=True):
         connection, self.connection = self.connection, None
         if connection:
@@ -220,6 +274,7 @@ class CaptureView(ttk.Frame):
                     self._log("Conexão perdida logo após conectar", "error")
                     continue
                 self.connection = payload
+                self._remember_connection(payload)
                 self.connect_btn.config(text="Desconectar", state=tk.NORMAL)
                 self.status_label.config(text="Conectado", foreground="green")
                 self._log("Conectado - aguardando dados...")
@@ -237,8 +292,17 @@ class CaptureView(ttk.Frame):
 
     def _add_block(self, block: PPGBlock):
         self._pending_blocks.append(block)
-        self.blocks_listbox.insert(
-            tk.END, self._block_line(len(self._pending_blocks), block))
+        self._params[id(block)] = calculate_parameters(block)
+        # The channel the device sent is the starting point. A repeated channel
+        # means the measurement was done again: the newest one takes the place,
+        # the earlier one is left out (and can be put back by hand).
+        label = block.label_byte if block.label_byte in EXAM_CHANNELS else None
+        if label is not None:
+            for other in self._pending_blocks[:-1]:
+                if self._assigned.get(id(other)) == label:
+                    self._assigned[id(other)] = None
+        self._assigned[id(block)] = label
+        self._refresh_block_list(select=len(self._pending_blocks) - 1)
         mode = "" if _has_hw_metadata(block) else " | sem metadados"
         self._log(f"Bloco: {block.label_desc} | {len(block.samples)} amostras | "
                   f"{'#' + str(block.exam_number) if block.exam_number else 'sem num'}{mode}",
@@ -272,16 +336,77 @@ class CaptureView(ttk.Frame):
             self.select_patient(patient)
         PatientFormDialog(self, self.db, on_save=on_save)
 
-    @staticmethod
-    def _block_line(idx: int, block: PPGBlock) -> str:
-        exam_str = f"#{block.exam_number} " if block.exam_number else ""
-        mode = "" if _has_hw_metadata(block) else "  [sem metadados]"
-        return f"Bloco {idx}: {exam_str}{block.label_desc} - {len(block.samples)} amostras{mode}"
+    def _refresh_block_list(self, select: Optional[int] = None):
+        if select is None:
+            select = self._selected_index()
+        self.blocks_tree.delete(*self.blocks_tree.get_children())
+        left_out = 0
+        for idx, block in enumerate(self._pending_blocks):
+            params = self._params.get(id(block))
+            label = self._assigned.get(id(block))
+            tags = ()
+            if label is None:
+                tags, left_out = ("left_out",), left_out + 1
+            elif label != block.label_byte:
+                tags = ("changed",)
+            sent = block.label_desc + ("" if _has_hw_metadata(block) else " *")
+            self.blocks_tree.insert("", tk.END, iid=str(idx), tags=tags, values=(
+                idx + 1,
+                f"#{block.exam_number}" if block.exam_number else "-",
+                sent,
+                f"{params.To:.1f}" if params else "-",
+                f"{params.Vo:.1f}" if params else "-",
+                LABEL_DESCRIPTIONS[label] if label is not None else NOT_SAVED,
+            ))
+        if self._pending_blocks:
+            select = min(select if select is not None else 0, len(self._pending_blocks) - 1)
+            self.blocks_tree.selection_set(str(select))
+            self.blocks_tree.see(str(select))
 
-    def _refresh_block_list(self):
-        self.blocks_listbox.delete(0, tk.END)
-        for idx, block in enumerate(self._pending_blocks, 1):
-            self.blocks_listbox.insert(tk.END, self._block_line(idx, block))
+        hints = []
+        missing = [LABEL_DESCRIPTIONS[lb] for lb in EXAM_CHANNELS
+                   if lb not in self._assigned.values()]
+        if self._pending_blocks and missing:
+            hints.append("Sem bloco para: " + ", ".join(missing) + ".")
+        if left_out:
+            hints.append(f"{left_out} bloco(s) fora do exame (em cinza): medida repetida "
+                         "ou canal desconhecido.")
+        if any(not _has_hw_metadata(b) for b in self._pending_blocks):
+            hints.append("* sem metadados utilizáveis do aparelho.")
+        self.blocks_hint.config(text=" ".join(hints))
+        self._show_selected_block()
+
+    def _selected_index(self) -> Optional[int]:
+        selection = self.blocks_tree.selection()
+        return int(selection[0]) if selection else None
+
+    def _show_selected_block(self):
+        idx = self._selected_index()
+        if idx is None or idx >= len(self._pending_blocks):
+            self.preview.clear()
+            self.preview_label.config(text="Selecione um bloco para ver a curva")
+            return
+        block = self._pending_blocks[idx]
+        params = self._params.get(id(block))
+        self.preview.plot_block(block, params)
+        detail = (f"To {params.To:.1f} s · Vo {params.Vo:.1f}%" if params
+                  else "parâmetros não calculados")
+        self.preview_label.config(
+            text=f"Bloco {idx + 1} ({len(block.samples)} amostras): {detail}")
+
+    def _assign_selected(self, label: Optional[int]):
+        """File the selected block under a channel, or leave it out of the exam."""
+        idx = self._selected_index()
+        if idx is None:
+            return
+        block = self._pending_blocks[idx]
+        if label is not None:
+            # One curve per channel: whoever had this channel gives it up.
+            for other in self._pending_blocks:
+                if other is not block and self._assigned.get(id(other)) == label:
+                    self._assigned[id(other)] = None
+        self._assigned[id(block)] = label
+        self._refresh_block_list(select=idx)
 
     def _save_exam(self):
         if not self._pending_blocks:
@@ -305,24 +430,15 @@ class CaptureView(ttk.Frame):
                                    parent=self)
             return
 
-        # Get selected blocks or all
-        selection = self.blocks_listbox.curselection()
-        if selection:
-            blocks = [self._pending_blocks[i] for i in selection]
-        else:
-            blocks = list(self._pending_blocks)
-
-        # One exam holds one curve per channel; two would silently hide one.
-        seen = set()
-        repeated = sorted({b.label_desc for b in blocks
-                           if b.label_byte in seen or seen.add(b.label_byte)})
-        if repeated:
+        # Each block goes in under the channel chosen in the list.
+        chosen = [b for b in self._pending_blocks if self._assigned.get(id(b)) is not None]
+        if not chosen:
             messagebox.showwarning(
-                "Canais repetidos",
-                "Há mais de um bloco para: " + ", ".join(repeated) + ".\n\n"
-                "Selecione na lista apenas um bloco por canal e salve de novo.",
-                parent=self)
+                "Sem blocos",
+                "Nenhum bloco está marcado para salvar. Selecione um bloco e escolha "
+                "o canal em \"Salvar o bloco selecionado como\".", parent=self)
             return
+        blocks = [b.with_label(self._assigned[id(b)]) for b in chosen]
 
         without_hw = [b.label_desc for b in blocks if not _has_hw_metadata(b)]
         if without_hw and not messagebox.askyesno(
@@ -344,34 +460,49 @@ class CaptureView(ttk.Frame):
 
         self._log(f"Exame salvo: {len(blocks)} canais")
 
-        # Only what was saved leaves the list. Blocks that were not selected, or
-        # that arrived while saving, stay here to be saved as another exam.
-        saved = {id(b) for b in blocks}
-        self._pending_blocks = [b for b in self._pending_blocks if id(b) not in saved]
-        self._drain_events()
+        for b in chosen:
+            self._forget(b)
+        self._drain_events()            # blocks that arrived while saving
         self._refresh_block_list()
 
-        remaining = len(self._pending_blocks)
-        if remaining:
+        new_arrivals = [b for b in self._pending_blocks
+                        if self._assigned.get(id(b)) is not None]
+        if new_arrivals:
             messagebox.showinfo(
                 "Salvo",
                 f"Exame salvo com {len(blocks)} canais.\n\n"
-                f"Ainda há {remaining} bloco(s) não salvo(s) na lista.", parent=self)
+                f"Chegaram mais {len(new_arrivals)} bloco(s) enquanto salvava; "
+                "eles continuam na lista.", parent=self)
             return
-        messagebox.showinfo("Salvo", f"Exame salvo com {len(blocks)} canais.", parent=self)
+        left_out = len(self._pending_blocks)
+        if left_out and not messagebox.askyesno(
+                "Salvo",
+                f"Exame salvo com {len(blocks)} canais.\n\n"
+                f"Ficaram {left_out} bloco(s) fora do exame. Descartá-los?", parent=self):
+            return
+        if not left_out:
+            messagebox.showinfo("Salvo", f"Exame salvo com {len(blocks)} canais.", parent=self)
         self._drain_events()
-        if self._pending_blocks:  # chegou um bloco enquanto o aviso estava aberto
-            self._refresh_block_list()
+        if any(self._assigned.get(id(b)) is not None for b in self._pending_blocks):
+            self._refresh_block_list()  # chegou um bloco com o aviso aberto
             return
+        self._clear_blocks(log=False)
 
         if self.on_exam_saved:
             self.on_exam_saved(exam)
 
+    def _forget(self, block: PPGBlock):
+        self._pending_blocks = [b for b in self._pending_blocks if b is not block]
+        self._assigned.pop(id(block), None)
+        self._params.pop(id(block), None)
+
     def _clear_blocks(self, log=True):
         self._drain_events()
         self._pending_blocks.clear()
+        self._assigned.clear()
+        self._params.clear()
         self.receiver.clear()
-        self.blocks_listbox.delete(0, tk.END)
+        self._refresh_block_list()
         if log:
             self._log("Blocos limpos")
 

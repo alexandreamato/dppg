@@ -147,3 +147,44 @@ def test_pdf_cuts_a_word_longer_than_the_line(tmp_path, four_blocks):
 def test_self_test_passes():
     from src.selftest import run
     assert run() == 0
+
+
+def test_block_can_be_filed_under_another_channel(four_blocks):
+    original = four_blocks[0xE1]
+    moved = original.with_label(0xDF)
+    assert (moved.label_byte, moved.label_desc) == (0xDF, "MIE s/ Tq")
+    assert moved.samples == original.samples and moved.exam_number == original.exam_number
+    assert (original.label_byte, original.label_desc) == (0xE1, "MID s/ Tq")
+    assert original.with_label(0xE1) is original
+
+
+def test_printing_through_cups(monkeypatch, tmp_path):
+    import subprocess
+    from src.report import printing
+    monkeypatch.setattr(printing.sys, "platform", "darwin")
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        out = {"-e": "Sala_1\nRecepcao\n", "-d": "system default destination: Recepcao\n"}
+        return subprocess.CompletedProcess(cmd, 0, stdout=out.get(cmd[-1], ""), stderr="")
+    monkeypatch.setattr(printing.subprocess, "run", fake_run)
+
+    assert printing.list_printers() == ["Sala_1", "Recepcao"]
+    assert printing.default_printer() == "Recepcao"
+    printing.print_pdf("/tmp/laudo.pdf", "Sala_1", copies=2)
+    assert calls[-1] == ["lp", "-n", "2", "-d", "Sala_1", "/tmp/laudo.pdf"]
+
+    monkeypatch.setattr(printing.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, stdout="", stderr="lp: printer is offline"))
+    with pytest.raises(RuntimeError, match="offline"):
+        printing.print_pdf("/tmp/laudo.pdf", "Sala_1")
+
+
+def test_no_default_printer(monkeypatch):
+    import subprocess
+    from src.report import printing
+    monkeypatch.setattr(printing.sys, "platform", "darwin")
+    monkeypatch.setattr(printing.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, stdout="no system default destination\n", stderr=""))
+    assert printing.default_printer() is None
