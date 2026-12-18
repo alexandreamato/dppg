@@ -43,20 +43,31 @@ def classify_pump(Vo: float) -> str:
         return "patológica"
 
 
+# A change with the tourniquet counts only when it is large in both absolute
+# and relative terms. Every screen and the PDF use tourniquet_comparison(), so
+# the diagnosis text and the advanced-analysis lines can never disagree.
+TOURNIQUET_MIN_DELTA_S = 3.0
+TOURNIQUET_MIN_PCT = 15.0
+
+TOURNIQUET_LABEL = {
+    "melhora": "melhora significativa",
+    "piora": "piora significativa",
+    "sem_alteracao": "sem alteração significativa",
+}
+
+
 def tourniquet_comparison(To_without: float, To_with: float) -> str:
     """Compare To values with and without tourniquet.
 
-    Returns interpretation string:
-    - Improvement with tourniquet -> superficial reflux
-    - Worsening with tourniquet -> deep insufficiency
-    - No significant change -> mixed or normal
-    """
-    diff = To_with - To_without
-    pct = abs(diff / To_without) * 100 if To_without > 0 else 0
+    Significant when |ΔTo| > 3 s AND |ΔTo| / To_without > 15%.
 
-    if diff > 3 and pct > 15:
-        return "melhora"
-    elif diff < -3 and pct > 15:
-        return "piora"
-    else:
+    Returns "melhora" (To increased), "piora" (To decreased) or "sem_alteracao".
+    """
+    if To_without is None or To_with is None or To_without <= 0:
         return "sem_alteracao"
+    diff = To_with - To_without
+    pct = abs(diff / To_without) * 100
+
+    if abs(diff) > TOURNIQUET_MIN_DELTA_S and pct > TOURNIQUET_MIN_PCT:
+        return "melhora" if diff > 0 else "piora"
+    return "sem_alteracao"

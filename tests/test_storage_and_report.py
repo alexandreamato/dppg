@@ -1,0 +1,123 @@
+import csv
+import json
+from datetime import date
+
+import pytest
+
+from src.db.operations import DatabaseOps
+from src.exporters import export_csv, export_json
+from src.models import PPGBlock
+from src.report.pdf_generator import generate_report_pdf
+from conftest import synthetic_samples
+
+
+@pytest.fixture
+def db(tmp_path):
+    ops = DatabaseOps(str(tmp_path / "test.db"))
+    yield ops
+    ops.close()
+
+
+def test_search_ignores_case_and_accents(db):
+    db.add_patient("Conceição", "João")
+    db.add_patient("Silva", "Ana", id_number="123")
+    assert [p.first_name for p in db.search_patients("joao conceicao")] == ["João"]
+    assert [p.first_name for p in db.search_patients("SILVA")] == ["Ana"]
+    assert [p.first_name for p in db.search_patients("123")] == ["Ana"]
+    assert db.search_patients("zzz") == []
+    assert len(db.search_patients("")) == 2
+
+
+def test_exam_round_trip_and_cascade(db, four_blocks):
+    patient = db.add_patient("Teste", "Paciente")
+    exam = db.save_exam_with_blocks(patient.id, four_blocks.values(), date(2026, 1, 2))
+    assert len(exam.channels) == 4 and exam.exam_date == date(2026, 1, 2)
+    for channel in exam.channels:
+        block = db.channel_to_block(channel)
+        assert block.samples == four_blocks[channel.label_byte].samples
+        assert block.exam_number == four_blocks[channel.label_byte].exam_number
+    db.delete_patient(patient.id)
+    assert db.list_patients() == [] and db.get_exam(exam.id) is None
+
+
+def test_failed_save_leaves_nothing_and_session_usable(db, four_blocks):
+    patient = db.add_patient("Teste", "Paciente")
+    broken = PPGBlock(0xDF, [70000] * 50)  # does not fit in 16 bits
+    with pytest.raises(Exception):
+        db.save_exam_with_blocks(patient.id, [four_blocks[0xE1], broken])
+    assert db.list_exams(patient.id) == []
+    db.save_exam_with_blocks(patient.id, [four_blocks[0xE1]])
+    assert len(db.list_exams(patient.id)) == 1
+
+
+def test_exams_newest_first(db, four_blocks):
+    patient = db.add_patient("Teste", "Paciente")
+    old = db.save_exam_with_blocks(patient.id, [four_blocks[0xDF]], date(2025, 5, 1))
+    a = db.save_exam_with_blocks(patient.id, [four_blocks[0xDF]], date(2026, 5, 1))
+    b = db.save_exam_with_blocks(patient.id, [four_blocks[0xDF]], date(2026, 5, 1))
+    assert [e.id for e in db.list_exams(patient.id)] == [b.id, a.id, old.id]
+
+
+def test_exports(tmp_path, four_blocks):
+    blocks = list(four_blocks.values())
+    csv_path = export_csv(blocks, filename=str(tmp_path / "e.csv"))
+    with open(csv_path, encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == sum(len(b.samples) for b in blocks)
+    assert rows[0]["value"] == str(blocks[0].samples[0])
+
+    data = json.load(open(export_json(blocks, filename=str(tmp_path / "e.json")),
+                          encoding="utf-8"))
+    assert len(data["blocks"]) == 4
+    assert data["blocks"][0]["samples_ppg_percent"][0] == 0.0
+    with pytest.raises(ValueError):
+        export_json([], filename=str(tmp_path / "x.json"))
+
+
+def pdf_text(path):
+    pypdf = pytest.importorskip("pypdf")
+    reader = pypdf.PdfReader(path)
+    return [page.extract_text() for page in reader.pages]
+
+
+def make_pdf(path, blocks, diagnosis="Texto do diagnóstico.", **kw):
+    generate_report_pdf(
+        filepath=str(path), patient_name="Teste, Paciente", patient_dob="01/02/1960",
+        patient_gender="F", patient_id="X-1", exam_date=date(2026, 1, 2), blocks=blocks,
+        complaints="Queixa um.\nQueixa dois.", diagnosis_text=diagnosis,
+        clinic_name="Clínica", clinic_id="REG 1", doctor_name="Dr. Fulano",
+        doctor_crm="000", **kw)
+
+
+def test_pdf_one_page_with_notice(tmp_path, four_blocks):
+    path = tmp_path / "laudo.pdf"
+    make_pdf(path, four_blocks)
+    (page,) = pdf_text(path)
+    assert page.count("USO EXCLUSIVO EM PESQUISA") == 2  # top and bottom
+    assert "REG 1" in page and "Dr. Fulano - CRM 000" in page
+    # line breaks typed by the examiner are kept
+    assert "Queixa um.\nQueixa dois." in page
+
+
+def test_pdf_long_text_continues_on_next_page(tmp_path, four_blocks):
+    path = tmp_path / "laudo.pdf"
+    make_pdf(path, four_blocks, diagnosis="\n".join(f"Linha {i}." for i in range(80)))
+    pages = pdf_text(path)
+    assert len(pages) >= 2
+    assert all(p.count("USO EXCLUSIVO EM PESQUISA") == 2 for p in pages)
+    assert "Linha 79." in pages[-1] and "Dr. Fulano - CRM 000" in pages[-1]
+    assert "Página 2" in pages[1] and "Teste, Paciente" in pages[1]
+
+
+@pytest.mark.parametrize("labels", [[], [0xE2], [0xE1, 0xE2]])
+def test_pdf_with_missing_channels(tmp_path, four_blocks, labels):
+    path = tmp_path / "laudo.pdf"
+    make_pdf(path, {lb: four_blocks[lb] for lb in labels})
+    assert len(pdf_text(path)) == 1
+
+
+def test_pdf_with_unanalysable_channel(tmp_path):
+    path = tmp_path / "laudo.pdf"
+    make_pdf(path, {0xDF: PPGBlock(0xDF, [2000] * 200), 0xE1: PPGBlock(0xE1, [2000] * 5)})
+    (page,) = pdf_text(path)
+    assert "parâmetros não calculados" in page

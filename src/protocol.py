@@ -23,12 +23,28 @@ class ParseResult:
     needs_more_data: bool
 
 
-def parse_buffer(buffer: bytearray) -> Tuple[List[PPGBlock], bytearray]:
+# Tamanho fixo do bloco de metadados que o aparelho envia após as amostras:
+# GS + baseline(2) + 3 bytes + GS + exame(2) + 10 bytes de parâmetros (o último é EOT).
+METADATA_SIZE = 19
+
+# Tamanho do cabeçalho: ESC 'L' label EOT SOH GS xx size_lo size_hi
+HEADER_SIZE = 9
+
+# Um exame tem ~200 a 500 amostras (4 Hz). Um tamanho absurdo indica cabeçalho
+# corrompido; sem este teto o parser ficaria esperando para sempre por dados
+# que nunca chegam e travaria a recepção dos blocos seguintes.
+MAX_SAMPLES = 8192
+
+
+def parse_buffer(buffer: bytearray, final: bool = False) -> Tuple[List[PPGBlock], bytearray]:
     """
     Parseia o buffer procurando blocos PPG completos.
 
     Args:
         buffer: Buffer com dados recebidos
+        final: True quando não virão mais dados (desconexão). Nesse caso um
+            bloco com amostras completas é aceito mesmo com metadados cortados,
+            e o que sobrar incompleto é descartado.
 
     Returns:
         Tupla (lista de blocos encontrados, buffer restante)
@@ -37,9 +53,11 @@ def parse_buffer(buffer: bytearray) -> Tuple[List[PPGBlock], bytearray]:
     remaining = buffer
 
     while True:
-        result = _try_parse_block(remaining)
+        result = _try_parse_block(remaining, final)
 
         if result.needs_more_data:
+            if final:
+                remaining = bytearray()
             break
 
         if result.block:
@@ -47,18 +65,19 @@ def parse_buffer(buffer: bytearray) -> Tuple[List[PPGBlock], bytearray]:
 
         remaining = remaining[result.bytes_consumed:]
 
-        if result.bytes_consumed == 0:
+        if result.bytes_consumed == 0 or not remaining:
             break
 
     return blocks, remaining
 
 
-def _try_parse_block(buffer: bytearray) -> ParseResult:
+def _try_parse_block(buffer: bytearray, final: bool = False) -> ParseResult:
     """
     Tenta parsear um bloco do início do buffer.
 
     Args:
         buffer: Buffer com dados
+        final: True se não virão mais dados
 
     Returns:
         ParseResult com o bloco (se encontrado) e bytes consumidos
@@ -70,7 +89,7 @@ def _try_parse_block(buffer: bytearray) -> ParseResult:
         return ParseResult(None, len(buffer), False)
 
     # Verificar bytes suficientes para header
-    if esc_pos + 10 > len(buffer):
+    if esc_pos + HEADER_SIZE > len(buffer):
         return ParseResult(None, 0, True)
 
     # Verificar formato válido: ESC + 'L' + label + EOT + SOH + GS
@@ -81,55 +100,100 @@ def _try_parse_block(buffer: bytearray) -> ParseResult:
     label_byte = buffer[esc_pos + 2]
 
     # Extrair tamanho (bytes 7 e 8, little-endian)
-    size_low = buffer[esc_pos + 7]
-    size_high = buffer[esc_pos + 8]
-    num_samples = size_low | (size_high << 8)
+    num_samples = buffer[esc_pos + 7] | (buffer[esc_pos + 8] << 8)
+    if num_samples == 0 or num_samples > MAX_SAMPLES:
+        return ParseResult(None, esc_pos + 1, False)
 
     # Calcular posição dos dados
-    data_start = esc_pos + 9
+    data_start = esc_pos + HEADER_SIZE
     data_end = data_start + (num_samples * 2)
 
     # Verificar se temos todos os dados
     if data_end > len(buffer):
         return ParseResult(None, 0, True)
 
-    # Verificar se há metadados ou próximo bloco
-    metadata_min_size = 10
-    has_next_block = _has_next_block(buffer, data_end)
-
-    if not has_next_block and (data_end + metadata_min_size) > len(buffer):
+    # Metadados: esperar o bloco INTEIRO antes de decidir. Decidir com menos
+    # bytes (ou ao ver um 0x1B qualquer, que pode ser só um valor dentro dos
+    # metadados) descartava em silêncio os parâmetros do aparelho quando o
+    # pacote TCP era cortado no meio, e a análise caía no modo somente software.
+    metadata_len = _metadata_length(buffer, data_end, final)
+    if metadata_len is None:
         return ParseResult(None, 0, True)
 
-    # Extrair amostras (16-bit little-endian)
     samples = _extract_samples(buffer, data_start, data_end)
+    metadata_raw = bytes(buffer[data_end:data_end + metadata_len])
 
-    # Capturar metadados
-    metadata_start = data_end
-    metadata_end = min(metadata_start + 40, len(buffer))
-    metadata_raw = bytes(buffer[metadata_start:metadata_end])
+    block = PPGBlock(label_byte, samples, None, metadata_raw)
+    _apply_metadata(block, metadata_raw)
 
-    # Extrair número do exame e payload dos metadados
-    exam_number, payload_start = _extract_exam_number(metadata_raw)
+    return ParseResult(block, data_end + metadata_len, False)
 
-    # Extrair baseline (bytes 1-2 após primeiro GS)
-    hw_baseline = None
-    if len(metadata_raw) >= 3 and metadata_raw[0] == Protocol.GS:
-        hw_baseline = metadata_raw[1] | (metadata_raw[2] << 8)
 
-    # Criar bloco
-    block = PPGBlock(label_byte, samples, exam_number, metadata_raw)
+def _metadata_length(buffer: bytearray, data_end: int, final: bool) -> Optional[int]:
+    """
+    Quantos bytes de metadados seguem as amostras.
 
-    # Preencher valores do hardware a partir do payload
-    if hw_baseline is not None:
-        block.hw_baseline = hw_baseline
+    Returns:
+        Número de bytes (0 = bloco sem metadados), ou None se ainda é preciso
+        esperar mais dados para decidir.
+    """
+    available = len(buffer) - data_end
 
-    if payload_start is not None and payload_start + 10 <= len(metadata_raw):
-        _extract_hw_metadata(block, metadata_raw[payload_start:])
+    if available == 0:
+        return 0 if final else None
 
-    # Calcular bytes consumidos (até próximo ESC ou fim dos metadados)
-    next_start = _find_next_block_start(buffer, data_end)
+    # Metadados sempre começam com GS. Qualquer outra coisa (próximo bloco,
+    # polling) significa que este bloco veio sem metadados.
+    if buffer[data_end] != Protocol.GS:
+        return 0
 
-    return ParseResult(block, next_start, False)
+    # Caso normal: os 19 bytes chegaram e têm a forma esperada. Decide-se aqui,
+    # antes de procurar ESC, porque 0x1B é um valor legítimo dentro deles
+    # (27 amostras, 27 s) e não pode ser confundido com um bloco novo.
+    if (available >= METADATA_SIZE and buffer[data_end + 6] == Protocol.GS
+            and buffer[data_end + METADATA_SIZE - 1] == Protocol.EOT):
+        return METADATA_SIZE
+
+    # Um novo cabeçalho válido antes do fim esperado encerra os metadados ali.
+    limit = min(available, METADATA_SIZE)
+    for k in range(1, limit):
+        pos = data_end + k
+        if buffer[pos] != Protocol.ESC:
+            continue
+        if pos + 6 > len(buffer):
+            if final:
+                break
+            return None  # ainda não dá para saber se é um cabeçalho
+        if _is_valid_header(buffer, pos):
+            return k
+
+    if available >= METADATA_SIZE:
+        return METADATA_SIZE
+    return available if final else None
+
+
+def _apply_metadata(block: PPGBlock, metadata: bytes) -> None:
+    """Preenche número do exame e valores do hardware a partir dos metadados."""
+    if len(metadata) < 3 or metadata[0] != Protocol.GS:
+        return
+
+    # Layout fixo, conferido em todos os blocos capturados.
+    if (len(metadata) >= METADATA_SIZE and metadata[6] == Protocol.GS
+            and metadata[METADATA_SIZE - 1] == Protocol.EOT):
+        exam_number = metadata[7] | (metadata[8] << 8)
+        block.exam_number = exam_number or None
+        payload_start = 9
+    else:
+        exam_number, payload_start = _extract_exam_number(metadata)
+        block.exam_number = exam_number
+
+    if payload_start is None or payload_start + 10 > len(metadata):
+        return
+    if metadata[payload_start + 9] != Protocol.EOT:
+        return  # sem o EOT final não se confia em nenhum campo
+
+    block.hw_baseline = metadata[1] | (metadata[2] << 8)
+    _extract_hw_metadata(block, metadata[payload_start:])
 
 
 def _is_valid_header(buffer: bytearray, pos: int) -> bool:
@@ -140,14 +204,6 @@ def _is_valid_header(buffer: bytearray, pos: int) -> bool:
         buffer[pos + 4] == Protocol.SOH and
         buffer[pos + 5] == Protocol.GS
     )
-
-
-def _has_next_block(buffer: bytearray, start: int) -> bool:
-    """Verifica se há um próximo bloco após a posição dada."""
-    for i in range(start, min(start + 30, len(buffer))):
-        if buffer[i] == Protocol.ESC:
-            return True
-    return False
 
 
 def _extract_samples(buffer: bytearray, start: int, end: int) -> List[int]:
@@ -193,7 +249,7 @@ def _extract_hw_metadata(block: PPGBlock, payload: bytes) -> None:
     """
     Extrai parâmetros calculados pelo hardware do payload de metadados.
 
-    Formato do payload (10 bytes, verificado em 32 blocos):
+    Formato do payload (10 bytes, conferido em todos os blocos capturados):
         Byte 0:    To_samples (end_index - peak_index, em amostras)
         Byte 1:    Th_samples (amostras até 50% recuperação)
         Bytes 2-3: amplitude (16-bit LE, peak - baseline, ADC)
@@ -230,11 +286,3 @@ def _extract_hw_metadata(block: PPGBlock, payload: bytes) -> None:
 
     # Calcular end_index
     block.hw_end_index = block.hw_peak_index + block.hw_To_samples
-
-
-def _find_next_block_start(buffer: bytearray, start: int) -> int:
-    """Encontra o início do próximo bloco ou fim dos dados."""
-    pos = start
-    while pos < len(buffer) and buffer[pos] != Protocol.ESC:
-        pos += 1
-    return pos

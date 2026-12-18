@@ -8,7 +8,7 @@ do aparelho de fotopletismografia digital Elcat Vasoquant 1000.
 from .config import ESTIMATED_SAMPLING_RATE, ADC_TO_PPG_FACTOR, LABEL_DESCRIPTIONS
 from .models import PPGParameters, PPGBlock
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __all__ = [
     "ESTIMATED_SAMPLING_RATE",
     "ADC_TO_PPG_FACTOR",

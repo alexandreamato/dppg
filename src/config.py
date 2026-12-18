@@ -47,13 +47,11 @@ class Protocol:
 # PARÂMETROS DE AMOSTRAGEM E CALIBRAÇÃO
 # =============================================================================
 
-# Taxa de amostragem (Hz)
-# CONFIRMADO pela análise do protocolo:
+# Taxa de amostragem dos dados exportados (Hz)
+# Conferida nos próprios exames:
 # - Exercício: 8 movimentos em 16 segundos
 # - Amostras no período de exercício: ~64
 # - 64 amostras / 16 segundos = 4 Hz
-# Nota: Os 32.5 Hz encontrados no binário são a taxa interna do hardware,
-# mas os dados exportados são a 4 Hz.
 ESTIMATED_SAMPLING_RATE = 4.0
 
 # Fator de conversão ADC para %PPG
@@ -90,43 +88,28 @@ LABEL_TO_COLUMN = {
 class AnalysisParams:
     """Parâmetros para o algoritmo de cálculo dos parâmetros PPG."""
 
-    # Número de amostras para calcular baseline inicial
-    BASELINE_SAMPLES = 10
-
-    # Janela de suavização (média móvel)
+    # Janela de suavização (média móvel) para achar o pico sem metadados
     SMOOTHING_WINDOW = 5
 
-    # Limiar mínimo de amplitude (Vo) para análise válida
+    # Limiar mínimo de amplitude (Vo, em %) para análise válida
     MIN_AMPLITUDE = 0.5
-
-    # Margem para seleção da região de decaimento
-    DECAY_START_OFFSET = 5   # Amostras após o pico
-    DECAY_END_OFFSET = 25    # Amostras antes do fim
-
-    # Mínimo de pontos para regressão válida
-    MIN_REGRESSION_POINTS = 5
-
-    # Coeficientes para cálculo de To (baseado em análise de laudos)
-    # To = tau * TO_COEFFICIENT
-    TO_COEFFICIENT = 2.6
 
     # =========================================================================
     # THRESHOLDS PARA CÁLCULO DE PARÂMETROS
     # Definições do software original, implementadas de forma independente
     # =========================================================================
 
-    # To: 97% de recuperação
-    # Usamos threshold crossing porque não temos end marker do hardware.
-    # No original, To = (end_marker - peak) / sr (markers do hardware).
+    # To: 97% de recuperação. Só usado quando o exame veio sem metadados;
+    # com metadados vale o endpoint informado pelo aparelho.
     THRESHOLD_TO = 0.03
 
-    # Th: 50% de recuperação (divisão inteira por 2 no original)
+    # Th: 50% de recuperação
     THRESHOLD_TH = 0.50
 
     # =========================================================================
     # PARÂMETROS DO Ti (Extrapolação Linear Adaptativa)
     # Ti NÃO usa threshold crossing. Usa extrapolação linear do slope
-    # inicial de recuperação, como no software original.
+    # inicial de recuperação.
     # =========================================================================
 
     # Limiar de queda em 3 segundos para escolher janela (em unidades ADC)
@@ -141,18 +124,12 @@ class AnalysisParams:
     # Valor máximo de Ti (em segundos)
     TI_MAX_SECONDS = 120
 
-    # Limiar de Vo para escolher método de detecção de pico
-    # Abaixo deste valor, usa máximo global (sinais patológicos)
-    # Acima, usa suavização (sinais normais)
-    LOW_AMPLITUDE_VO_THRESHOLD = 3.0
-
     # =========================================================================
     # PARÂMETROS DE EXTRAPOLAÇÃO
     # Quando o sinal não cruza o threshold, usa extrapolação linear
     # =========================================================================
 
-    # Tempo máximo de extrapolação em segundos (cap do Vasoview)
-    # Análise do banco de dados mostrou que 120s é o valor máximo usado
+    # Tempo máximo de extrapolação em segundos (maior valor visto nos laudos)
     MAX_EXTRAPOLATION_TIME = 120.0
 
     # Número de amostras para calcular o slope de extrapolação

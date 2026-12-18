@@ -2,8 +2,9 @@
 
 import zlib
 import struct
+import unicodedata
 from datetime import date, datetime
-from typing import List, Optional, Tuple
+from typing import Iterable, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,19 @@ class DatabaseOps:
     def close(self):
         self.session.close()
 
+    def _commit(self):
+        """Commit, and leave the session usable if the commit fails.
+
+        Without the rollback a single failed write (disk full, locked file)
+        poisons the session: every later operation raises until the app is
+        restarted.
+        """
+        try:
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+
     # ---- Settings ----
 
     def get_setting(self, key: str, default: str = "") -> str:
@@ -34,7 +48,7 @@ class DatabaseOps:
             row.value = value
         else:
             self.session.add(Settings(key=key, value=value))
-        self.session.commit()
+        self._commit()
 
     def get_all_settings(self) -> dict:
         rows = self.session.query(Settings).all()
@@ -45,36 +59,42 @@ class DatabaseOps:
     def add_patient(self, last_name: str, first_name: str, **kwargs) -> Patient:
         patient = Patient(last_name=last_name, first_name=first_name, **kwargs)
         self.session.add(patient)
-        self.session.commit()
+        self._commit()
         return patient
 
     def update_patient(self, patient_id: int, **kwargs):
-        patient = self.session.query(Patient).get(patient_id)
+        patient = self.session.get(Patient, patient_id)
         if patient:
             for k, v in kwargs.items():
                 setattr(patient, k, v)
             patient.updated_at = datetime.now()
-            self.session.commit()
+            self._commit()
 
     def delete_patient(self, patient_id: int):
-        patient = self.session.query(Patient).get(patient_id)
+        patient = self.session.get(Patient, patient_id)
         if patient:
             self.session.delete(patient)
-            self.session.commit()
+            self._commit()
 
     def get_patient(self, patient_id: int) -> Optional[Patient]:
-        return self.session.query(Patient).get(patient_id)
+        return self.session.get(Patient, patient_id)
 
     def search_patients(self, query: str = "") -> List[Patient]:
-        q = self.session.query(Patient)
-        if query:
-            pattern = f"%{query}%"
-            q = q.filter(
-                (Patient.last_name.ilike(pattern)) |
-                (Patient.first_name.ilike(pattern)) |
-                (Patient.id_number.ilike(pattern))
-            )
-        return q.order_by(Patient.last_name, Patient.first_name).all()
+        """Patients whose name or document contains every word of the query.
+
+        Matching ignores case and accents ("joao" finds "João"), which SQLite's
+        LIKE does not do for non-ASCII letters.
+        """
+        patients = self.list_patients()
+        words = _fold(query).split()
+        if not words:
+            return patients
+        result = []
+        for p in patients:
+            haystack = _fold(f"{p.first_name} {p.last_name} {p.id_number or ''}")
+            if all(w in haystack for w in words):
+                result.append(p)
+        return result
 
     def list_patients(self) -> List[Patient]:
         return self.session.query(Patient).order_by(Patient.last_name, Patient.first_name).all()
@@ -90,36 +110,63 @@ class DatabaseOps:
             diagnosis_text=diagnosis_text,
         )
         self.session.add(exam)
-        self.session.commit()
+        self._commit()
+        return exam
+
+    def save_exam_with_blocks(self, patient_id: int, blocks: Iterable[PPGBlock],
+                              exam_date: date = None) -> Exam:
+        """Create an exam and all of its channels in one transaction.
+
+        Either the whole exam is stored or nothing is: a failure halfway must
+        not leave an exam with only some of its channels.
+        """
+        exam = Exam(patient_id=patient_id, exam_date=exam_date or date.today(),
+                    complaints="", diagnosis_text="")
+        try:
+            self.session.add(exam)
+            self.session.flush()
+            for block in blocks:
+                self.session.add(self._channel_from_block(exam.id, block))
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
         return exam
 
     def update_exam(self, exam_id: int, **kwargs):
-        exam = self.session.query(Exam).get(exam_id)
+        exam = self.session.get(Exam, exam_id)
         if exam:
             for k, v in kwargs.items():
                 setattr(exam, k, v)
             exam.updated_at = datetime.now()
-            self.session.commit()
+            self._commit()
 
     def delete_exam(self, exam_id: int):
-        exam = self.session.query(Exam).get(exam_id)
+        exam = self.session.get(Exam, exam_id)
         if exam:
             self.session.delete(exam)
-            self.session.commit()
+            self._commit()
 
     def get_exam(self, exam_id: int) -> Optional[Exam]:
-        return self.session.query(Exam).get(exam_id)
+        return self.session.get(Exam, exam_id)
 
     def list_exams(self, patient_id: int) -> List[Exam]:
         return (self.session.query(Exam)
                 .filter_by(patient_id=patient_id)
-                .order_by(Exam.exam_date.desc())
+                .order_by(Exam.exam_date.desc(), Exam.id.desc())
                 .all())
 
     # ---- Exam Channels ----
 
     def add_channel_from_block(self, exam_id: int, block: PPGBlock) -> ExamChannel:
         """Save a PPGBlock as an ExamChannel in the database."""
+        channel = self._channel_from_block(exam_id, block)
+        self.session.add(channel)
+        self._commit()
+        return channel
+
+    @staticmethod
+    def _channel_from_block(exam_id: int, block: PPGBlock) -> ExamChannel:
         # Compress samples
         samples_bytes = struct.pack(f"<{len(block.samples)}H", *block.samples)
         samples_blob = zlib.compress(samples_bytes)
@@ -127,7 +174,7 @@ class DatabaseOps:
         # Calculate parameters
         params = calculate_parameters(block)
 
-        channel = ExamChannel(
+        return ExamChannel(
             exam_id=exam_id,
             label_byte=block.label_byte,
             label_desc=block.label_desc,
@@ -152,9 +199,6 @@ class DatabaseOps:
             baseline_value=params.baseline_value if params else None,
             peak_value=params.peak_value if params else None,
         )
-        self.session.add(channel)
-        self.session.commit()
-        return channel
 
     def get_channel_samples(self, channel: ExamChannel) -> List[int]:
         """Decompress and return samples from an ExamChannel."""
@@ -167,7 +211,9 @@ class DatabaseOps:
     def channel_to_block(self, channel: ExamChannel) -> PPGBlock:
         """Convert an ExamChannel back to a PPGBlock for analysis/display."""
         samples = self.get_channel_samples(channel)
-        block = PPGBlock(channel.label_byte, samples, channel.exam_number)
+        # trim=False: the stored samples were already cleaned at capture time;
+        # trimming again could shorten the signal and change the results.
+        block = PPGBlock(channel.label_byte, samples, channel.exam_number, trim=False)
         block.hw_baseline = channel.hw_baseline
         block.hw_peak_index = channel.hw_peak_index
         block.hw_end_index = channel.hw_end_index
@@ -178,3 +224,9 @@ class DatabaseOps:
         block.hw_Fo_x100 = channel.hw_Fo_x100
         block.hw_flags = channel.hw_flags
         return block
+
+
+def _fold(text: str) -> str:
+    """Lowercase and strip accents, for accent-insensitive matching."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()

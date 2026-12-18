@@ -1,9 +1,12 @@
 """Main application window with navigation between screens."""
 
+import sys
+import traceback
 import tkinter as tk
 from tkinter import ttk, messagebox
 from typing import Optional, Dict
 
+from .. import __version__
 from ..db.operations import DatabaseOps
 from ..db.schema import Patient, Exam
 from ..models import PPGBlock
@@ -15,7 +18,7 @@ from .report_editor import ReportEditorView
 from .settings_view import SettingsDialog
 from ..config import RESEARCH_NOTICE, RESEARCH_NOTICE_SHORT, AFFILIATION_NOTICE
 
-APP_VERSION = "1.0"
+APP_VERSION = __version__
 AUTHOR_NAME = "Dr. Alexandre Amato"
 
 
@@ -26,6 +29,10 @@ class DPPGManagerApp:
         self.root = tk.Tk()
         self.root.title(f"D-PPG Manager - Vasoquant 1000 - {AUTHOR_NAME} - {RESEARCH_NOTICE_SHORT}")
         self.root.geometry("1050x780")
+
+        # The packaged app has no console: without this, an unexpected error in
+        # a button handler would vanish and the button would just "do nothing".
+        self.root.report_callback_exception = self._report_error
 
         self.db = DatabaseOps()
 
@@ -61,6 +68,17 @@ class DPPGManagerApp:
 
         self.root.config(menu=menubar)
 
+    def _report_error(self, exc_type, exc, tb):
+        traceback.print_exception(exc_type, exc, tb, file=sys.stderr)
+        try:
+            self.db.session.rollback()
+        except Exception:
+            pass
+        messagebox.showerror(
+            "Erro inesperado",
+            f"{exc_type.__name__}: {exc}\n\nA operação não foi concluída.",
+            parent=self.root)
+
     def _clear_container(self):
         if self._current_view:
             self._current_view.destroy()
@@ -95,11 +113,15 @@ class DPPGManagerApp:
         self._clear_container()
         view = CaptureView(self.container, self.db)
         view.on_back = self._show_patient_list
-        view.on_exam_saved = self._show_patient_list
+        view.on_exam_saved = self._open_saved_exam
         if patient:
             view.select_patient(patient)
         view.pack(fill=tk.BOTH, expand=True)
         self._current_view = view
+
+    def _open_saved_exam(self, exam: Exam):
+        """After a capture is saved, go straight to the exam just stored."""
+        self._show_exam_view(exam, exam.patient)
 
     def _show_exam_view(self, exam: Exam, patient: Patient):
         self._clear_container()
@@ -139,7 +161,7 @@ class DPPGManagerApp:
         frame.pack()
 
         ttk.Label(frame, text="D-PPG Manager", font=("Helvetica", 16, "bold")).pack(pady=(0, 5))
-        ttk.Label(frame, text=f"Versao {APP_VERSION}", font=("Helvetica", 10)).pack()
+        ttk.Label(frame, text=f"Versão {APP_VERSION}", font=("Helvetica", 10)).pack()
         ttk.Label(frame, text="Vasoquant 1000 Digital Photoplethysmography",
                   font=("Helvetica", 10)).pack(pady=(5, 10))
 
@@ -147,7 +169,7 @@ class DPPGManagerApp:
         sep.pack(fill=tk.X, pady=5)
 
         ttk.Label(frame, text=AUTHOR_NAME, font=("Helvetica", 12, "bold")).pack(pady=(5, 2))
-        ttk.Label(frame, text="Instituto Amato de Medicina Avancada",
+        ttk.Label(frame, text="Instituto Amato de Medicina Avançada",
                   font=("Helvetica", 10)).pack()
         ttk.Label(frame, text="software.amato.com.br", font=("Helvetica", 9),
                   foreground="gray").pack(pady=(2, 10))

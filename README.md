@@ -96,6 +96,16 @@ pyinstaller dppg_manager.spec --clean --noconfirm
 
 The database is stored in `~/Documents/DPPG Manager/`.
 
+### Running the Tests
+
+```bash
+pip install pytest pypdf
+python -m pytest tests
+```
+
+The tests use synthetic signals only. Set `DPPG_MANAGER_DB=/path/to/file.db` to run the
+application against a throwaway database instead of the real one.
+
 ## Hardware Setup
 
 ### Vasoquant 1000
@@ -182,6 +192,10 @@ Expresses tourniquet response as percentage change:
 - Positive (improvement) = superficial venous reflux
 - Negative (worsening) = deep venous insufficiency
 
+A change counts as significant only when the absolute To difference exceeds 3 s **and** the
+relative change exceeds 15%. The same rule drives the diagnosis text, the on-screen panel
+and the PDF.
+
 ## Project Structure
 
 ```
@@ -212,6 +226,7 @@ dppg/
 │   └── db/
 │       └── schema.py             # SQLAlchemy database schema
 ├── validation/                   # Reproducible validation harness
+├── tests/                        # Automated tests (synthetic signals only)
 └── dppg_reader.py                # Legacy standalone reader
 ```
 

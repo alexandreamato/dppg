@@ -110,19 +110,34 @@ def generate_diagnosis(channels: Dict[int, dict],
                     to_pct = eff.get("To_pct")
                     if to_pct is not None:
                         sign = "+" if to_pct >= 0 else ""
-                        tq_pct = f" ({sign}{to_pct}%)"
+                        tq_pct = f" ({sign}{to_pct:.1f}%)"
 
-            if comp == "melhora":
+            # A inferência só vale quando há insuficiência a explicar: um To
+            # que já era normal e sobe, ou que cai mas continua normal, não
+            # indica refluxo superficial nem insuficiência profunda.
+            normal_without = classify_channel(To_s) == VenousGrade.NORMAL
+            normal_with = classify_channel(To_t) == VenousGrade.NORMAL
+            if comp == "melhora" and not normal_without:
                 lines.append(
                     f"Com garrote, melhora significativa "
                     f"(To = {To_t:.1f}s{tq_pct}), "
                     f"sugerindo componente de refluxo em sistema venoso superficial."
                 )
-            elif comp == "piora":
+            elif comp == "melhora":
+                lines.append(
+                    f"Com garrote, aumento do tempo de reenchimento "
+                    f"(To = {To_t:.1f}s{tq_pct}), a partir de valor já normal."
+                )
+            elif comp == "piora" and not normal_with:
                 lines.append(
                     f"Com garrote, piora do tempo de reenchimento "
                     f"(To = {To_t:.1f}s{tq_pct}), "
                     f"sugerindo insuficiência venosa profunda ou funcional."
+                )
+            elif comp == "piora":
+                lines.append(
+                    f"Com garrote, redução do tempo de reenchimento "
+                    f"(To = {To_t:.1f}s{tq_pct}), mantendo-se dentro da normalidade."
                 )
             else:
                 lines.append(
@@ -157,7 +172,7 @@ def generate_diagnosis(channels: Dict[int, dict],
             for attr, pct in asym.items():
                 if pct > 20:
                     label = "\u03c4" if attr == "tau" else attr
-                    sig_parts.append(f"{label}: {pct}%")
+                    sig_parts.append(f"{label}: {pct:.1f}%")
             if sig_parts:
                 paragraphs.append(
                     f"Assimetria significativa entre membros ({', '.join(sig_parts)})."

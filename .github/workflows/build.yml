@@ -27,6 +27,11 @@ jobs:
       - name: Install dependencies
         run: pip install pyinstaller numpy scipy matplotlib reportlab sqlalchemy pillow
 
+      - name: Run tests
+        run: |
+          pip install pytest pypdf
+          python -m pytest tests -q
+
       - name: Build with PyInstaller
         run: pyinstaller dppg_manager.spec --clean --noconfirm
 
@@ -59,6 +64,11 @@ jobs:
 
       - name: Install dependencies
         run: pip install pyinstaller numpy scipy matplotlib reportlab sqlalchemy pillow
+
+      - name: Run tests
+        run: |
+          pip install pytest pypdf
+          python -m pytest tests -q
 
       - name: Build with PyInstaller
         run: pyinstaller dppg_manager.spec --clean --noconfirm

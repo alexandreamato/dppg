@@ -2,13 +2,14 @@
 
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
-from typing import Optional, Callable, Dict
+from typing import Optional, Callable, Dict, List
 
 from ..db.operations import DatabaseOps
-from ..db.schema import Exam, ExamChannel, Patient
+from ..db.schema import Exam, Patient
 from ..models import PPGBlock, PPGParameters
 from ..analysis import calculate_parameters
 from ..exporters import export_csv, export_json
+from ..report.templates import CHANNEL_POINT_INFO
 from .widgets import PPGCanvas, DiagnosticChart, ParametersTable, AdvancedAnalysisPanel
 
 
@@ -22,6 +23,7 @@ class ExamView(ttk.Frame):
         self.patient: Optional[Patient] = None
         self.blocks: Dict[int, PPGBlock] = {}
         self.params: Dict[int, PPGParameters] = {}
+        self._exams: List[Exam] = []
 
         # Callbacks
         self.on_back: Optional[Callable] = None
@@ -37,7 +39,15 @@ class ExamView(ttk.Frame):
         ttk.Button(top, text="< Voltar", command=self._go_back).pack(side=tk.LEFT)
 
         self.header_label = ttk.Label(top, text="", font=("Helvetica", 13, "bold"))
-        self.header_label.pack(side=tk.LEFT, padx=20)
+        self.header_label.pack(side=tk.LEFT, padx=(20, 10))
+
+        # Exam selector: a patient can have several exams
+        ttk.Label(top, text="Exame:").pack(side=tk.LEFT)
+        self.exam_var = tk.StringVar()
+        self.exam_combo = ttk.Combobox(top, textvariable=self.exam_var, width=26,
+                                       state="readonly")
+        self.exam_combo.pack(side=tk.LEFT, padx=5)
+        self.exam_combo.bind("<<ComboboxSelected>>", self._on_exam_selected)
 
         # Buttons
         btn_frame = ttk.Frame(top)
@@ -45,9 +55,14 @@ class ExamView(ttk.Frame):
         ttk.Button(btn_frame, text="Gerar Laudo", command=self._on_report).pack(side=tk.LEFT, padx=3)
         ttk.Button(btn_frame, text="CSV", command=self._export_csv).pack(side=tk.LEFT, padx=3)
         ttk.Button(btn_frame, text="JSON", command=self._export_json).pack(side=tk.LEFT, padx=3)
+        ttk.Button(btn_frame, text="Excluir Exame", command=self._delete_exam).pack(side=tk.LEFT, padx=3)
+
+        # Shown only when a channel had to be analysed without device metadata
+        self.mode_label = ttk.Label(self, text="", foreground="#b35900",
+                                    font=("Helvetica", 10, "bold"))
 
         # Charts grid (2x2)
-        charts_frame = ttk.Frame(self)
+        self.charts_frame = charts_frame = ttk.Frame(self)
         charts_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
 
         # Grid layout: row0=MIE, row1=MID; col0=s/Tq, col1=c/Tq
@@ -90,6 +105,11 @@ class ExamView(ttk.Frame):
         self.advanced_panel = AdvancedAnalysisPanel(self, padding=5)
         self.advanced_panel.pack(fill=tk.X, padx=10, pady=(0, 5))
 
+    @staticmethod
+    def _exam_title(exam: Exam) -> str:
+        n = len(exam.channels)
+        return f"{exam.exam_date.strftime('%d/%m/%Y')} - {n} {'canal' if n == 1 else 'canais'}"
+
     def load_exam(self, exam: Exam, patient: Patient):
         """Load an exam and display all channels."""
         self.exam = exam
@@ -97,23 +117,53 @@ class ExamView(ttk.Frame):
         self.blocks.clear()
         self.params.clear()
 
-        self.header_label.config(
-            text=f"{patient.full_name} - {exam.exam_date.strftime('%d/%m/%Y')}")
+        self.header_label.config(text=patient.full_name)
+
+        # Exam selector (most recent first). Titles carry the position so that
+        # two exams on the same day stay distinguishable.
+        self._exams = self.db.list_exams(patient.id)
+        titles = [f"{self._exam_title(e)} ({len(self._exams) - i}º)"
+                  for i, e in enumerate(self._exams)]
+        self.exam_combo['values'] = titles
+        for i, e in enumerate(self._exams):
+            if e.id == exam.id:
+                self.exam_combo.current(i)
+                break
 
         # Load channels
+        unanalysed = []
+        software_only = []
         for ch in exam.channels:
             block = self.db.channel_to_block(ch)
             self.blocks[ch.label_byte] = block
             p = calculate_parameters(block)
             if p:
                 self.params[ch.label_byte] = p
+                if block.hw_To_samples is None:
+                    software_only.append(block.label_desc)
+            else:
+                unanalysed.append(block.label_desc)
+
+        notes = []
+        if software_only:
+            notes.append("Sem metadados do aparelho (modo somente software, menor "
+                         "concordância com o laudo do aparelho): " + ", ".join(software_only))
+        if unanalysed:
+            notes.append("Sinal sem resposta mensurável, parâmetros não calculados: "
+                         + ", ".join(unanalysed))
+        if notes:
+            self.mode_label.config(text="  |  ".join(notes))
+            self.mode_label.pack(fill=tk.X, padx=12, before=self.charts_frame)
+        else:
+            self.mode_label.pack_forget()
 
         # Set block data on each chart canvas — actual rendering happens
         # on <Configure> once tkinter assigns the real canvas size.
         for lb, canvas in self.charts.items():
-            canvas.delete("all")
             if lb in self.blocks:
-                canvas.plot_block(self.blocks[lb])
+                canvas.plot_block(self.blocks[lb], self.params.get(lb))
+            else:
+                canvas.clear()
 
         # Update parameters table
         self.params_table.update_params(self.params)
@@ -124,11 +174,38 @@ class ExamView(ttk.Frame):
         for lb, lbl in labels_order:
             p = self.params.get(lb)
             if p:
-                points.append((p.To, p.Vo, lbl))
+                number, color = CHANNEL_POINT_INFO[lb]
+                points.append((p.To, p.Vo, lbl, number, color))
         self.diag_chart.draw(points)
 
         # Update advanced analysis panel
         self.advanced_panel.update_analysis(self.params)
+
+    def _on_exam_selected(self, _event=None):
+        idx = self.exam_combo.current()
+        if 0 <= idx < len(self._exams) and self._exams[idx].id != self.exam.id:
+            self.load_exam(self._exams[idx], self.patient)
+
+    def _delete_exam(self):
+        if not self.exam:
+            return
+        if not messagebox.askyesno(
+                "Excluir exame",
+                f"Excluir o exame de {self.exam.exam_date.strftime('%d/%m/%Y')} "
+                f"de {self.patient.full_name}?\n\n"
+                "As curvas e o texto do laudo serão apagados. Não há como desfazer.",
+                icon="warning", parent=self):
+            return
+        try:
+            self.db.delete_exam(self.exam.id)
+        except Exception as e:
+            messagebox.showerror("Erro", f"O exame não foi excluído:\n{e}", parent=self)
+            return
+        remaining = self.db.list_exams(self.patient.id)
+        if remaining:
+            self.load_exam(remaining[0], self.patient)
+        else:
+            self._go_back()
 
     def _go_back(self):
         if self.on_back:
@@ -138,30 +215,29 @@ class ExamView(ttk.Frame):
         if self.on_generate_report and self.exam:
             self.on_generate_report(self.exam)
 
+    def _blocks_in_order(self) -> List[PPGBlock]:
+        order = [0xDF, 0xE0, 0xE1, 0xE2]
+        known = [self.blocks[lb] for lb in order if lb in self.blocks]
+        others = [b for lb, b in sorted(self.blocks.items()) if lb not in order]
+        return known + others
+
     def _export_csv(self):
-        if not self.blocks:
-            return
-        blocks_list = list(self.blocks.values())
-        filepath = filedialog.asksaveasfilename(
-            defaultextension=".csv", filetypes=[("CSV", "*.csv")],
-            initialfile=f"exam_{self.exam.id}.csv", parent=self)
-        if filepath:
-            try:
-                export_csv(blocks_list, filename=filepath)
-                messagebox.showinfo("Exportado", f"CSV salvo em {filepath}", parent=self)
-            except Exception as e:
-                messagebox.showerror("Erro", str(e), parent=self)
+        self._export(export_csv, "csv", "CSV")
 
     def _export_json(self):
+        self._export(export_json, "json", "JSON")
+
+    def _export(self, exporter, ext: str, name: str):
         if not self.blocks:
+            messagebox.showinfo("Sem dados", "Este exame não tem curvas para exportar.",
+                                parent=self)
             return
-        blocks_list = list(self.blocks.values())
         filepath = filedialog.asksaveasfilename(
-            defaultextension=".json", filetypes=[("JSON", "*.json")],
-            initialfile=f"exam_{self.exam.id}.json", parent=self)
+            defaultextension=f".{ext}", filetypes=[(name, f"*.{ext}")],
+            initialfile=f"exam_{self.exam.id}.{ext}", parent=self)
         if filepath:
             try:
-                export_json(blocks_list, filename=filepath)
-                messagebox.showinfo("Exportado", f"JSON salvo em {filepath}", parent=self)
+                exporter(self._blocks_in_order(), filename=filepath)
+                messagebox.showinfo("Exportado", f"{name} salvo em {filepath}", parent=self)
             except Exception as e:
                 messagebox.showerror("Erro", str(e), parent=self)

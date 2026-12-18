@@ -64,6 +64,7 @@ class PatientListView(ttk.Frame):
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         self.tree.bind("<Double-1>", self._on_double_click)
+        self.tree.bind("<Return>", self._on_double_click)
 
         # Bottom bar
         bottom = ttk.Frame(self)
@@ -90,7 +91,8 @@ class PatientListView(ttk.Frame):
             self.tree.insert("", "end", iid=str(p.id),
                              values=(p.full_name, dob_str, p.gender or "", last_exam, n_exams))
 
-        self.status_label.config(text=f"{len(patients)} pacientes")
+        n = len(patients)
+        self.status_label.config(text=f"{n} paciente" if n == 1 else f"{n} pacientes")
 
     def _get_selected_patient(self) -> Optional[Patient]:
         sel = self.tree.selection()
@@ -110,7 +112,14 @@ class PatientListView(ttk.Frame):
         p = self._get_selected_patient()
         if not p:
             return
-        if messagebox.askyesno("Confirmar", f"Excluir paciente {p.full_name}?", parent=self):
+        n_exams = len(self.db.list_exams(p.id))
+        if n_exams:
+            detail = (f"\n\n{n_exams} exame(s) deste paciente, com curvas e laudos, "
+                      "serão apagados junto. Não há como desfazer.")
+        else:
+            detail = "\n\nNão há como desfazer."
+        if messagebox.askyesno("Confirmar exclusão", f"Excluir paciente {p.full_name}?{detail}",
+                               icon="warning", default="no", parent=self):
             self.db.delete_patient(p.id)
             self.refresh()
 

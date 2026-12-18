@@ -75,7 +75,8 @@ class PPGBlock:
         label_byte: int,
         samples: List[int],
         exam_number: Optional[int] = None,
-        metadata_raw: Optional[bytes] = None
+        metadata_raw: Optional[bytes] = None,
+        trim: bool = True,
     ):
         """
         Inicializa um bloco PPG.
@@ -85,17 +86,20 @@ class PPGBlock:
             samples: Lista de amostras ADC brutas
             exam_number: Número do exame extraído dos metadados
             metadata_raw: Bytes brutos de metadados para análise
+            trim: Remover artefatos do final. Use False ao recarregar amostras
+                que já foram limpas na captura (banco de dados), para que o
+                sinal analisado seja exatamente o que foi salvo.
         """
         self.label_byte = label_byte
-        self.label_char = chr(label_byte) if 0x20 <= label_byte <= 0xFF else f"0x{label_byte:02X}"
+        printable = 0x20 <= label_byte <= 0x7E or 0xA0 <= label_byte <= 0xFF
+        self.label_char = chr(label_byte) if printable else f"0x{label_byte:02X}"
         self.label_desc = LABEL_DESCRIPTIONS.get(label_byte, "Desconhecido")
         self.samples_raw = samples
-        self.samples = self._trim_trailing_artifacts(samples)
+        self.samples = self._trim_trailing_artifacts(samples) if trim else list(samples)
         self.exam_number = exam_number
         self.metadata_raw = metadata_raw
         self.timestamp = datetime.now()
         self.trimmed_count = len(samples) - len(self.samples)
-        self._cached_parameters: Optional[PPGParameters] = None
 
         # Hardware-provided values from metadata (decoded from protocol)
         self.hw_baseline: Optional[int] = None      # Baseline ADC value
@@ -174,7 +178,13 @@ class PPGBlock:
         if not self.samples:
             return []
 
-        baseline = sum(self.samples[:10]) / min(10, len(self.samples))
+        # Mesmo baseline da análise e dos gráficos: o do aparelho quando veio
+        # nos metadados, senão a média das 5 primeiras amostras.
+        if self.hw_baseline:
+            baseline = float(self.hw_baseline)
+        else:
+            head = self.samples[:5]
+            baseline = sum(head) / len(head)
         return [(val - baseline) / ADC_TO_PPG_FACTOR for val in self.samples]
 
     def get_duration_seconds(self) -> float:

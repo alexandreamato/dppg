@@ -8,8 +8,10 @@ import numpy as np
 
 from ..config import ESTIMATED_SAMPLING_RATE, ADC_TO_PPG_FACTOR, LABEL_DESCRIPTIONS
 from ..models import PPGBlock, PPGParameters
-from ..analysis import calculate_parameters, get_diagnostic_zone, bilateral_asymmetry, tourniquet_effect
-from ..diagnosis.classifier import classify_channel, classify_pump, VenousGrade
+from ..analysis import calculate_parameters, bilateral_asymmetry, tourniquet_effect
+from ..diagnosis.classifier import (
+    classify_channel, classify_pump, tourniquet_comparison, TOURNIQUET_LABEL, VenousGrade,
+)
 
 
 class PPGCanvas(tk.Canvas):
@@ -20,6 +22,7 @@ class PPGCanvas(tk.Canvas):
         kwargs.setdefault('height', 150)
         super().__init__(parent, **kwargs)
         self._block: Optional[PPGBlock] = None
+        self._params: Optional[PPGParameters] = None
         self._last_size = (0, 0)
         self.bind('<Configure>', self._on_configure)
 
@@ -30,10 +33,21 @@ class PPGCanvas(tk.Canvas):
             self._last_size = new_size
             self._render()
 
-    def plot_block(self, block: PPGBlock):
-        """Set block data and render (or defer if canvas not sized yet)."""
+    def plot_block(self, block: PPGBlock, params: Optional[PPGParameters] = None):
+        """Set block data and render (or defer if canvas not sized yet).
+
+        The parameters are computed once here, not on every redraw: the
+        analysis includes a curve fit, and a window resize redraws many times.
+        """
         self._block = block
+        self._params = params if params is not None else calculate_parameters(block)
         self._render()
+
+    def clear(self):
+        """Forget the current block, so a later resize does not redraw it."""
+        self._block = None
+        self._params = None
+        self.delete("all")
 
     def _render(self):
         """Render the PPG plot using current canvas dimensions."""
@@ -43,14 +57,14 @@ class PPGCanvas(tk.Canvas):
 
         self.delete("all")
 
-        params = calculate_parameters(block)
+        params = self._params
         samples = block.samples
 
         if len(samples) < 2:
             return
 
         # Convert to %PPG
-        baseline = params.baseline_value if params else float(np.median(samples[:10]))
+        baseline = params.baseline_value if params else float(np.mean(samples[:5]))
         ppg = [(v - baseline) / ADC_TO_PPG_FACTOR for v in samples]
 
         width = self.winfo_width()
@@ -100,8 +114,10 @@ class PPGCanvas(tk.Canvas):
         # X ticks (time relative to peak)
         time_range = len(samples) / sr
         tick_interval = 10 if time_range > 40 else 5
-        for t in range(int(-peak_idx / sr) - tick_interval,
-                       int((len(samples) - peak_idx) / sr) + tick_interval,
+        # Ticks on round multiples of the interval (…, -10s, 0s, 10s, …), 0 = peak
+        first_tick = -(int(peak_idx / sr) // tick_interval) * tick_interval
+        for t in range(first_tick,
+                       int((len(samples) - peak_idx) / sr) + 1,
                        tick_interval):
             idx = peak_idx + t * sr
             if 0 <= idx < len(samples):
@@ -119,14 +135,15 @@ class PPGCanvas(tk.Canvas):
         # Markers
         if params:
             # Peak X marker
-            px = idx_to_x(params.peak_index)
-            py = val_to_y(ppg[params.peak_index])
+            peak = min(max(params.peak_index, 0), len(samples) - 1)
+            px = idx_to_x(peak)
+            py = val_to_y(ppg[peak])
             sz = 6
             self.create_line(px - sz, py - sz, px + sz, py + sz, fill='red', width=2)
             self.create_line(px - sz, py + sz, px + sz, py - sz, fill='red', width=2)
 
             # Endpoint X marker
-            end = min(params.To_end_index, len(samples) - 1)
+            end = min(max(params.To_end_index, 0), len(samples) - 1)
             ex = idx_to_x(end)
             ey = val_to_y(ppg[end])
             self.create_line(ex - sz, ey - sz, ex + sz, ey + sz, fill='green', width=2)
@@ -232,12 +249,24 @@ class DiagnosticChart(tk.Canvas):
         # Points
         if points:
             colors = ["blue", "red", "green", "orange"]
-            for i, (to_val, vo_val, label) in enumerate(points):
-                x, y = to_x(to_val), vo_y(vo_val)
-                color = colors[i % len(colors)]
+            for i, point in enumerate(points):
+                to_val, vo_val, label = point[0], point[1], point[2]
+                # Number and color belong to the channel, not to the position
+                # in the list, so they stay the same when a channel is missing.
+                number = point[3] if len(point) > 3 else i + 1
+                color = point[4] if len(point) > 4 else colors[i % len(colors)]
+                # A value beyond the axis is drawn on the edge instead of
+                # outside the chart, where it would not be seen.
+                x = to_x(min(max(to_val, 0), max_to))
+                y = vo_y(min(max(vo_val, 0), max_vo))
                 self.create_oval(x - 6, y - 6, x + 6, y + 6, fill=color, outline="black")
-                self.create_text(x + 12, y - 10, text=f"{i+1} {label}",
-                                 font=("Helvetica", 9, "bold"), fill=color, anchor='w')
+                # Keep the label inside the canvas when the point is near the right edge
+                if x > ml + pw * 0.7:
+                    self.create_text(x - 12, y - 10, text=f"{number} {label}",
+                                     font=("Helvetica", 9, "bold"), fill=color, anchor='e')
+                else:
+                    self.create_text(x + 12, y - 10, text=f"{number} {label}",
+                                     font=("Helvetica", 9, "bold"), fill=color, anchor='w')
 
 
 class ParametersTable(ttk.Frame):
@@ -301,7 +330,7 @@ class ParametersTable(ttk.Frame):
                 if p:
                     v = getattr(p, attr, None)
                     if v is not None:
-                        text = str(int(v)) if attr == "Fo" else str(v)
+                        text = str(int(round(v))) if attr in ("Fo", "Ti") else f"{v:.1f}"
                         # Red for abnormal To or Vo; tau always cyan
                         is_abnormal = False
                         if attr == "To" and classify_channel(v) != VenousGrade.NORMAL:
@@ -363,8 +392,8 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
                         severity = " (muito significativa)"
                     elif pct > 20:
                         severity = " (significativa)"
-                    line = (f"  {label}: MIE {val_mie}{unit} vs MID {val_mid}{unit}"
-                            f" \u2192 {pct}%{severity}\n")
+                    line = (f"  {label}: MIE {val_mie:.1f}{unit} vs MID {val_mid:.1f}{unit}"
+                            f" \u2192 {pct:.1f}%{severity}\n")
                     self._text_widget.insert(tk.END, line, tag)
                 self._text_widget.insert(tk.END, "\n")
 
@@ -385,17 +414,12 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
             for limb, p_sem, p_com, eff in tq_data:
                 to_pct = eff.get("To_pct", 0)
                 sign = "+" if to_pct >= 0 else ""
-                if abs(to_pct) > 15:
-                    if to_pct > 0:
-                        interp = "melhora significativa"
-                    else:
-                        interp = "piora significativa"
-                    tag = 'significant' if to_pct < 0 else 'normal'
-                else:
-                    interp = "sem alteração significativa"
-                    tag = 'normal'
-                line = (f"  {limb}: To {p_sem.To}s \u2192 {p_com.To}s "
-                        f"({sign}{to_pct}%) {interp}\n")
+                # Same rule as the diagnosis text and the PDF.
+                comp = tourniquet_comparison(p_sem.To, p_com.To)
+                interp = TOURNIQUET_LABEL[comp]
+                tag = 'significant' if comp == "piora" else 'normal'
+                line = (f"  {limb}: To {p_sem.To:.1f}s \u2192 {p_com.To:.1f}s "
+                        f"({sign}{to_pct:.1f}%) {interp}\n")
                 self._text_widget.insert(tk.END, line, tag)
 
         if not has_content:

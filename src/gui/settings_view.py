@@ -1,10 +1,10 @@
 """Settings dialog for clinic, doctor, connection, and report configuration."""
 
 import tkinter as tk
-from tkinter import ttk
-from typing import Optional
+from tkinter import ttk, messagebox
 
 from ..db.operations import DatabaseOps
+from ..config import DEFAULT_HOST, DEFAULT_PORT
 
 
 class SettingsDialog(tk.Toplevel):
@@ -88,16 +88,33 @@ class SettingsDialog(tk.Toplevel):
         self.report_title.insert(0, self.db.get_setting("report_title", "D-PPG"))
         self.report_app_line.insert(0, self.db.get_setting("report_app_line",
                                                             "D-PPG Digital Photoplethysmography"))
-        self.conn_ip.insert(0, self.db.get_setting("conn_ip", "192.168.0.234"))
-        self.conn_port.insert(0, self.db.get_setting("conn_port", "1100"))
+        self.conn_ip.insert(0, self.db.get_setting("conn_ip", DEFAULT_HOST))
+        self.conn_port.insert(0, self.db.get_setting("conn_port", str(DEFAULT_PORT)))
 
     def _save(self):
-        self.db.set_setting("clinic_name", self.clinic_name.get())
-        self.db.set_setting("clinic_id", self.clinic_id.get())
-        self.db.set_setting("doctor_name", self.doctor_name.get())
-        self.db.set_setting("doctor_crm", self.doctor_crm.get())
-        self.db.set_setting("report_title", self.report_title.get())
-        self.db.set_setting("report_app_line", self.report_app_line.get())
-        self.db.set_setting("conn_ip", self.conn_ip.get())
-        self.db.set_setting("conn_port", self.conn_port.get())
+        port = self.conn_port.get().strip()
+        if not port.isdigit() or not 0 < int(port) < 65536:
+            messagebox.showwarning("Porta inválida",
+                                   "A porta precisa ser um número entre 1 e 65535.", parent=self)
+            return
+        if not self.conn_ip.get().strip():
+            messagebox.showwarning("IP inválido", "Informe o IP do conversor.", parent=self)
+            return
+
+        values = {
+            "clinic_name": self.clinic_name.get(),
+            "clinic_id": self.clinic_id.get(),
+            "doctor_name": self.doctor_name.get(),
+            "doctor_crm": self.doctor_crm.get(),
+            "report_title": self.report_title.get(),
+            "report_app_line": self.report_app_line.get(),
+            "conn_ip": self.conn_ip.get(),
+            "conn_port": port,
+        }
+        try:
+            for key, value in values.items():
+                self.db.set_setting(key, value.strip())
+        except Exception as e:
+            messagebox.showerror("Erro", f"As configurações não foram salvas:\n{e}", parent=self)
+            return
         self.destroy()

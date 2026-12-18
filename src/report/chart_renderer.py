@@ -32,7 +32,7 @@ def render_ppg_chart(block: PPGBlock, width_inches=3.0, height_inches=1.8, dpi=1
         return _empty_chart(width_inches, height_inches, dpi)
 
     # Convert to %PPG
-    baseline = params.baseline_value if params else float(np.median(samples[:10]))
+    baseline = params.baseline_value if params else float(np.mean(samples[:5]))
     ppg = (samples - baseline) / ADC_TO_PPG_FACTOR
 
     sr = ESTIMATED_SAMPLING_RATE
@@ -55,11 +55,11 @@ def render_ppg_chart(block: PPGBlock, width_inches=3.0, height_inches=1.8, dpi=1
     if params:
         # Peak marker (X) - blue
         peak_t = 0
-        peak_ppg = ppg[params.peak_index]
+        peak_ppg = ppg[min(max(params.peak_index, 0), len(samples) - 1)]
         ax.plot(peak_t, peak_ppg, 'x', color='#0000CC', markersize=8, markeredgewidth=2)
 
         # Endpoint marker (X) - green
-        end_idx = min(params.To_end_index, len(samples) - 1)
+        end_idx = min(max(params.To_end_index, 0), len(samples) - 1)
         end_t = (end_idx - peak_idx) / sr
         end_ppg = ppg[end_idx]
         ax.plot(end_t, end_ppg, 'x', color='#008800', markersize=8, markeredgewidth=2)
@@ -101,7 +101,9 @@ def render_diagnostic_chart(points: List[Tuple[float, float, str]],
     """Render the Vo% x To diagnostic scatter chart as PNG bytes.
 
     Args:
-        points: list of (To, Vo, label) tuples
+        points: list of (To, Vo, label) or (To, Vo, label, number, color) tuples.
+            Number and color identify the channel and must match the badge on
+            its PPG chart; without them points are numbered in list order.
     """
     fig, ax = plt.subplots(figsize=(width_inches, height_inches), dpi=dpi)
 
@@ -141,12 +143,19 @@ def render_diagnostic_chart(points: List[Tuple[float, float, str]],
 
     # Data points
     colors = ['blue', 'red', 'green', 'orange']
-    for i, (to_val, vo_val, label) in enumerate(points):
-        color = colors[i % len(colors)]
-        ax.plot(to_val, vo_val, 'o', color=color, markersize=7,
+    for i, point in enumerate(points):
+        to_val, vo_val = point[0], point[1]
+        number = point[3] if len(point) > 3 else i + 1
+        color = point[4] if len(point) > 4 else colors[i % len(colors)]
+        # Um valor além do eixo fica na borda em vez de sumir do gráfico.
+        x = min(max(to_val, 0), max_to)
+        y = min(max(vo_val, 0), max_vo)
+        ax.plot(x, y, 'o', color=color, markersize=7, clip_on=False,
                 markeredgecolor='black', markeredgewidth=0.5, zorder=5)
-        ax.annotate(str(i + 1), (to_val, vo_val), textcoords="offset points",
-                    xytext=(6, 6), fontsize=7, fontweight='bold', color=color, zorder=5)
+        near_right, near_top = x > max_to * 0.9, y > max_vo * 0.85
+        ax.annotate(str(number), (x, y), textcoords="offset points",
+                    xytext=(-10 if near_right else 6, -10 if near_top else 6),
+                    fontsize=7, fontweight='bold', color=color, zorder=5)
 
     ax.set_xlim(0, max_to)
     ax.set_ylim(0, max_vo)
@@ -244,7 +253,8 @@ def render_bilateral_radar(params_by_label: Dict[int, 'PPGParameters'],
     ax.spines['polar'].set_visible(False)
 
     # Legend
-    ax.legend(loc='upper right', bbox_to_anchor=(1.2, 1.1), fontsize=6,
+    # Legenda no canto inferior direito, o único sem rótulo de eixo por perto
+    ax.legend(loc='upper left', bbox_to_anchor=(0.98, 0.08), fontsize=6,
               framealpha=0.9, handlelength=1.2)
 
     # Title
