@@ -40,8 +40,15 @@ jobs:
         timeout-minutes: 5
         run: |
           $report = Join-Path $env:RUNNER_TEMP "selftest.txt"
-          $p = Start-Process -FilePath "dist\DPPG Manager\DPPG Manager.exe" -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
+          $p = Start-Process -FilePath "dist\DPPG Manager\DPPG Manager.exe" -ArgumentList "--self-test", "`"$report`"" -PassThru
+          $finished = $p.WaitForExit(180000)
           if (Test-Path $report) { Get-Content $report }
+          if (-not $finished) {
+            Write-Host "self-test did not finish; windows open:"
+            Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Host "  $($_.ProcessName): $($_.MainWindowTitle)" }
+            Get-Process | Where-Object { $_.ProcessName -like "DPPG*" } | Stop-Process -Force
+            exit 1
+          }
           if ($p.ExitCode -ne 0) { Write-Error "self-test failed (exit $($p.ExitCode))"; exit 1 }
 
       - name: Create zip

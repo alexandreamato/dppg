@@ -26,9 +26,14 @@ def run(report_path: str = None) -> int:
     """Return 0 when everything works, 1 otherwise. Reports one line per check."""
     failures = []
     lines = []
+    if report_path and os.path.exists(report_path):
+        os.remove(report_path)
 
     def say(line):
         lines.append(line)
+        if report_path:  # written as it goes, so a stall shows where it stopped
+            with open(report_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
         if sys.stdout is not None:
             try:
                 print(line, flush=True)
@@ -43,6 +48,7 @@ def run(report_path: str = None) -> int:
             failures.append(name)
             say(f"FAIL  {name}: {type(exc).__name__}: {exc}")
 
+    say("self-test started")
     try:
         from .models import PPGBlock
         block = PPGBlock(0xDF, _synthetic_samples())
@@ -85,7 +91,4 @@ def run(report_path: str = None) -> int:
     check("interface modules", interface_modules)
 
     say("SELF-TEST " + ("FAILED: " + ", ".join(failures) if failures else "OK"))
-    if report_path:
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
     return 1 if failures else 0
