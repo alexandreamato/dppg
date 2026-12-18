@@ -1,9 +1,12 @@
-"""Self-test of the packaged application: `DPPG Manager --self-test`.
+"""Self-test of the packaged application: `DPPG Manager --self-test [report.txt]`.
 
 The test suite runs on the source tree, so it cannot tell whether the packaged
 application carries everything it needs. This runs inside the package itself and
 exercises what a missing dependency would break: the curve fit, the database
 and the PDF. It uses a synthetic signal and a temporary folder only.
+
+The Windows package has no console, hence no standard output: the result is the
+exit code, and the lines are also written to the report file when one is given.
 """
 import math
 import os
@@ -19,20 +22,34 @@ def _synthetic_samples(tau_s: float = 8.0):
     return rest + ramp + decay
 
 
-def run() -> int:
-    """Return 0 when everything works, 1 otherwise. Prints one line per check."""
+def run(report_path: str = None) -> int:
+    """Return 0 when everything works, 1 otherwise. Reports one line per check."""
     failures = []
+    lines = []
+
+    def say(line):
+        lines.append(line)
+        if sys.stdout is not None:
+            try:
+                print(line, flush=True)
+            except Exception:
+                pass
 
     def check(name, func):
         try:
             func()
-            print(f"ok    {name}")
+            say(f"ok    {name}")
         except Exception as exc:  # o autoteste relata qualquer falha
             failures.append(name)
-            print(f"FAIL  {name}: {type(exc).__name__}: {exc}")
+            say(f"FAIL  {name}: {type(exc).__name__}: {exc}")
 
-    from .models import PPGBlock
-    block = PPGBlock(0xDF, _synthetic_samples())
+    try:
+        from .models import PPGBlock
+        block = PPGBlock(0xDF, _synthetic_samples())
+    except Exception as exc:
+        block = None
+        failures.append("models")
+        say(f"FAIL  models: {type(exc).__name__}: {exc}")
 
     def analysis():
         from .analysis import calculate_parameters
@@ -67,6 +84,8 @@ def run() -> int:
     check("database and PDF", database_and_pdf)
     check("interface modules", interface_modules)
 
-    print("SELF-TEST " + ("FAILED: " + ", ".join(failures) if failures else "OK"))
-    sys.stdout.flush()
+    say("SELF-TEST " + ("FAILED: " + ", ".join(failures) if failures else "OK"))
+    if report_path:
+        with open(report_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
     return 1 if failures else 0

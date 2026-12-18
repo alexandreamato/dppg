@@ -37,10 +37,12 @@ jobs:
 
       - name: Self-test the packaged application
         shell: pwsh
+        timeout-minutes: 5
         run: |
-          $p = Start-Process -FilePath "dist\DPPG Manager\DPPG Manager.exe" -ArgumentList "--self-test" -Wait -PassThru -RedirectStandardOutput selftest.txt
-          Get-Content selftest.txt
-          if ($p.ExitCode -ne 0) { exit 1 }
+          $report = Join-Path $env:RUNNER_TEMP "selftest.txt"
+          $p = Start-Process -FilePath "dist\DPPG Manager\DPPG Manager.exe" -ArgumentList "--self-test", "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0) { Write-Error "self-test failed (exit $($p.ExitCode))"; exit 1 }
 
       - name: Create zip
         run: Compress-Archive -Path "dist\DPPG Manager" -DestinationPath "DPPG-Manager-Windows.zip"
@@ -81,6 +83,7 @@ jobs:
         run: pyinstaller dppg_manager.spec --clean --noconfirm
 
       - name: Self-test the packaged application
+        timeout-minutes: 5
         run: '"dist/DPPG Manager.app/Contents/MacOS/DPPG Manager" --self-test'
 
       - name: Create zip
