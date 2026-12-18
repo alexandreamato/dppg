@@ -99,3 +99,15 @@ def test_corrupt_size_does_not_stall_the_stream():
 def test_noise_is_discarded():
     blocks = feed([DLE * 50 + b'\x1b\x00garbage' + raw_block() + DLE])
     assert len(blocks) == 1
+
+
+def test_trailer_that_looks_like_a_block_header():
+    """Binary fields can spell out a whole header; that is still the trailer."""
+    meta = metadata(to_samples=100, th_samples=27, amplitude=76, fo_x100=260, peak_raw=29)
+    assert meta[10:16] == bytes([0x1B, 0x4C, 0x00, 0x04, 0x01, 0x1D])
+    raw = raw_block(meta=meta)
+    for cut in range(1, len(raw)):
+        (block,) = feed([raw[:cut], raw[cut:], DLE])
+        assert block.hw_To_samples == 100 and block.hw_amplitude == 76, cut
+    (block,) = feed([bytes([b]) for b in raw] + [DLE])
+    assert block.hw_To_samples == 100

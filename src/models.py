@@ -44,6 +44,10 @@ class PPGParameters:
     exercise_start_index: int = 0
     baseline_value: float = 0.0
     peak_value: float = 0.0
+    # To before rounding; comparisons use it so that 22.75 s is not judged as 22.8 s.
+    To_exact: Optional[float] = None
+    # True when baseline, peak and endpoint all came from the device.
+    hardware_assisted: bool = False
 
     def to_dict(self) -> dict:
         """Converte para dicionário (útil para exportação JSON)."""

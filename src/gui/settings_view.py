@@ -112,8 +112,7 @@ class SettingsDialog(tk.Toplevel):
             "conn_port": port,
         }
         try:
-            for key, value in values.items():
-                self.db.set_setting(key, value.strip())
+            self.db.set_settings({key: value.strip() for key, value in values.items()})
         except Exception as e:
             messagebox.showerror("Erro", f"As configurações não foram salvas:\n{e}", parent=self)
             return

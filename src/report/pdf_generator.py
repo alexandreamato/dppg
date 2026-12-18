@@ -13,7 +13,9 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.utils import ImageReader
 
 from ..models import PPGBlock
-from ..analysis import calculate_parameters, bilateral_asymmetry, tourniquet_effect
+from ..analysis import (
+    calculate_parameters, bilateral_asymmetry, tourniquet_effect, exact_to,
+)
 from ..config import LABEL_DESCRIPTIONS, RESEARCH_NOTICE, RESEARCH_NOTICE_SHORT
 from ..diagnosis.classifier import (
     classify_channel, classify_pump, tourniquet_comparison, TOURNIQUET_LABEL, VenousGrade,
@@ -193,13 +195,13 @@ def generate_report_pdf(
     # aparelho: nesse modo a concordância com o laudo original é bem menor.
     software_only = [LABEL_DESCRIPTIONS.get(lb, f"0x{lb:02X}")
                      for lb in (0xDF, 0xE0, 0xE1, 0xE2)
-                     if lb in params_by_label and blocks[lb].hw_To_samples is None]
+                     if lb in params_by_label and not params_by_label[lb].hardware_assisted]
     not_analysed = [LABEL_DESCRIPTIONS.get(lb, f"0x{lb:02X}")
                     for lb in (0xDF, 0xE0, 0xE1, 0xE2)
                     if lb in blocks and lb not in params_by_label]
     notes = []
     if software_only:
-        notes.append("Sem metadados do aparelho, analisado no modo somente software "
+        notes.append("Sem metadados utilizáveis do aparelho, analisado no modo somente software "
                      "(menor concordância): " + ", ".join(software_only) + ".")
     if not_analysed:
         notes.append("Sinal sem resposta mensurável, parâmetros não calculados: "
@@ -234,7 +236,8 @@ def generate_report_pdf(
     # Left: classification table (below method text)
     channels_dict = {}
     for lb, p in params_by_label.items():
-        channels_dict[lb] = {"To": p.To, "Th": p.Th, "Ti": p.Ti, "Vo": p.Vo, "Fo": p.Fo}
+        channels_dict[lb] = {"To": p.To, "Th": p.Th, "Ti": p.Ti, "Vo": p.Vo, "Fo": p.Fo,
+                                "To_exact": p.To_exact}
     class_rows = generate_classification_table(channels_dict)
     if class_rows:
         y_after_class = _draw_classification_table(c, y_after_method - 4, class_rows,
@@ -522,7 +525,7 @@ def _draw_advanced_analysis(c: Canvas, y: float, params: Dict) -> float:
             if to_pct is not None:
                 sign = "+" if to_pct >= 0 else ""
                 # Mesma regra do texto do diagnóstico e da tela.
-                interp = TOURNIQUET_LABEL[tourniquet_comparison(p_sem.To, p_com.To)]
+                interp = TOURNIQUET_LABEL[tourniquet_comparison(exact_to(p_sem), exact_to(p_com))]
                 tq_parts.append(
                     f"{limb}: To {p_sem.To:.1f}s \u2192 {p_com.To:.1f}s "
                     f"({sign}{to_pct:.1f}%) {interp}"
@@ -558,7 +561,16 @@ def _draw_advanced_analysis(c: Canvas, y: float, params: Dict) -> float:
 def _wrap_text(text: str, max_width: float, font_name: str, font_size: float,
                canvas: Canvas) -> List[str]:
     """Simple word-wrap for text into lines that fit max_width."""
-    words = text.split()
+    words = []
+    for word in text.split():
+        # A word wider than the line (a long code, a URL) is cut to fit.
+        while canvas.stringWidth(word, font_name, font_size) > max_width and len(word) > 1:
+            cut = len(word) - 1
+            while cut > 1 and canvas.stringWidth(word[:cut], font_name, font_size) > max_width:
+                cut -= 1
+            words.append(word[:cut])
+            word = word[cut:]
+        words.append(word)
     lines = []
     current = ""
     for word in words:

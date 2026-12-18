@@ -25,6 +25,7 @@ class ReportEditorView(ttk.Frame):
 
         # Callbacks
         self.on_back: Optional[Callable] = None
+        self._saved_texts = ("", "")
 
         self._build_ui()
 
@@ -81,6 +82,23 @@ class ReportEditorView(ttk.Frame):
             self.diagnosis_text.insert("1.0", exam.diagnosis_text)
         else:
             self._regenerate()
+        self._saved_texts = self._current_texts()
+
+    def _current_texts(self):
+        return (self.complaints_text.get("1.0", tk.END).strip(),
+                self.diagnosis_text.get("1.0", tk.END).strip())
+
+    def confirm_leave(self) -> bool:
+        """Offer to save edited text before leaving. Also used on window close."""
+        if not self.exam or self._current_texts() == self._saved_texts:
+            return True
+        answer = messagebox.askyesnocancel(
+            "Textos não salvos",
+            "As queixas ou o diagnóstico foram alterados e não foram salvos.\n"
+            "Salvar antes de sair?", parent=self)
+        if answer is None:
+            return False
+        return self._save_texts(confirm=False) if answer else True
 
     def _regenerate_clicked(self):
         current = self.diagnosis_text.get("1.0", tk.END).strip()
@@ -98,7 +116,8 @@ class ReportEditorView(ttk.Frame):
         for lb, block in self.blocks.items():
             p = calculate_parameters(block)
             if p:
-                channels[lb] = {"To": p.To, "Th": p.Th, "Ti": p.Ti, "Vo": p.Vo, "Fo": p.Fo}
+                channels[lb] = {"To": p.To, "Th": p.Th, "Ti": p.Ti, "Vo": p.Vo, "Fo": p.Fo,
+                                "To_exact": p.To_exact}
                 params_objects[lb] = p
 
         text = generate_diagnosis(channels, params_objects=params_objects)
@@ -109,13 +128,13 @@ class ReportEditorView(ttk.Frame):
         """Save complaints and diagnosis to database. Returns False on failure."""
         if not self.exam:
             return False
-        complaints = self.complaints_text.get("1.0", tk.END).strip()
-        diagnosis = self.diagnosis_text.get("1.0", tk.END).strip()
+        complaints, diagnosis = self._current_texts()
         try:
             self.db.update_exam(self.exam.id, complaints=complaints, diagnosis_text=diagnosis)
         except Exception as e:
             messagebox.showerror("Erro", f"Os textos não foram salvos:\n{e}", parent=self)
             return False
+        self._saved_texts = (complaints, diagnosis)
         if confirm:
             messagebox.showinfo("Salvo", "Textos salvos.", parent=self)
         return True
@@ -168,5 +187,7 @@ class ReportEditorView(ttk.Frame):
             messagebox.showerror("Erro", f"Erro ao gerar PDF:\n{e}", parent=self)
 
     def _go_back(self):
+        if not self.confirm_leave():
+            return
         if self.on_back:
             self.on_back()

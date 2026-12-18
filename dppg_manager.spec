@@ -34,11 +34,8 @@ EXCLUDES = [
     'pygments', 'pyphen', 'emoji', 'conda',
     # Image (we only need PIL basics)
     'cv2', 'skimage', 'imageio',
-    # Unused scipy submodules
-    'scipy.spatial', 'scipy.integrate', 'scipy.interpolate',
-    'scipy.signal', 'scipy.stats', 'scipy.sparse', 'scipy.io',
-    'scipy.ndimage', 'scipy.fft', 'scipy.special',
-    'scipy.cluster', 'scipy.odr',
+    # No scipy submodule is excluded: scipy.optimize pulls in sparse, special,
+    # spatial and fft, and without them the curve fit cannot be imported.
     # Unused matplotlib backends
     'matplotlib.backends.backend_qt5agg', 'matplotlib.backends.backend_qt5',
     'matplotlib.backends.backend_wxagg', 'matplotlib.backends.backend_wx',
@@ -121,8 +118,8 @@ if sys.platform == 'darwin':
         bundle_identifier='br.com.amato.dppg-manager',
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.1.0',
-            'CFBundleVersion': '1.1.0',
+            'CFBundleShortVersionString': '1.1.1',
+            'CFBundleVersion': '1.1.1',
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },

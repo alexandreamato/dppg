@@ -98,7 +98,8 @@ def generate_diagnosis(channels: Dict[int, dict],
         if ch_without and ch_with:
             To_s = ch_without["To"]
             To_t = ch_with["To"]
-            comp = tourniquet_comparison(To_s, To_t)
+            comp = tourniquet_comparison(_to_for_comparison(ch_without),
+                                         _to_for_comparison(ch_with))
 
             # Quantified tourniquet effect
             tq_pct = ""
@@ -183,8 +184,16 @@ def generate_diagnosis(channels: Dict[int, dict],
     for limb in ["MIE", "MID"]:
         without_byte = 0xDF if limb == "MIE" else 0xE1
         with_byte = 0xE0 if limb == "MIE" else 0xE2
-        ch = channels.get(without_byte) or channels.get(with_byte)
+        ch = channels.get(without_byte)
         if not ch:
+            only_with = channels.get(with_byte)
+            if only_with:
+                # A medida com garrote é a medida modificada: sozinha, não
+                # sustenta uma conclusão sobre a função venosa do membro.
+                conclusion_parts.append(
+                    f"em {limb} há apenas a medida com garrote (To "
+                    f"{GRADE_TEXT[classify_channel(only_with['To'])]}); sem a medida "
+                    f"sem garrote não se conclui sobre a função venosa do membro")
             continue
         To = ch["To"]
         grade = classify_channel(To)
@@ -196,7 +205,8 @@ def generate_diagnosis(channels: Dict[int, dict],
             ch_with = channels.get(with_byte)
             ch_without = channels.get(without_byte)
             if ch_without and ch_with:
-                comp = tourniquet_comparison(ch_without["To"], ch_with["To"])
+                comp = tourniquet_comparison(_to_for_comparison(ch_without),
+                                             _to_for_comparison(ch_with))
                 if comp == "melhora":
                     part += ", com melhora ao garrote indicando refluxo superficial"
                 elif comp == "piora":
@@ -209,6 +219,12 @@ def generate_diagnosis(channels: Dict[int, dict],
         paragraphs.append("Conclusão: " + ". ".join(capitalized) + ".")
 
     return "\n\n".join(paragraphs)
+
+
+def _to_for_comparison(ch: dict) -> float:
+    """To before display rounding, when the caller supplied it."""
+    exact = ch.get("To_exact")
+    return ch["To"] if exact is None else exact
 
 
 def generate_classification_table(channels: Dict[int, dict]) -> list:

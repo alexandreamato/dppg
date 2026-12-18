@@ -50,6 +50,16 @@ class DatabaseOps:
             self.session.add(Settings(key=key, value=value))
         self._commit()
 
+    def set_settings(self, values: dict):
+        """Save several settings together: all of them or none."""
+        for key, value in values.items():
+            row = self.session.query(Settings).filter_by(key=key).first()
+            if row:
+                row.value = value
+            else:
+                self.session.add(Settings(key=key, value=value))
+        self._commit()
+
     def get_all_settings(self) -> dict:
         rows = self.session.query(Settings).all()
         return {r.key: r.value for r in rows}

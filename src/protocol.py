@@ -154,6 +154,12 @@ def _metadata_length(buffer: bytearray, data_end: int, final: bool) -> Optional[
             and buffer[data_end + METADATA_SIZE - 1] == Protocol.EOT):
         return METADATA_SIZE
 
+    # Com menos de 19 bytes ainda não dá para decidir nada: os campos são
+    # binários e podem, por acaso, imitar um cabeçalho de bloco inteiro.
+    if available < METADATA_SIZE and not final:
+        return None
+
+    # Os 19 bytes estão aqui (ou a conexão acabou) e não têm a forma esperada.
     # Um novo cabeçalho válido antes do fim esperado encerra os metadados ali.
     limit = min(available, METADATA_SIZE)
     for k in range(1, limit):

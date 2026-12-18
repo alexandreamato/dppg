@@ -113,8 +113,12 @@ class TCPConnection:
                 data = sock.recv(1024)
                 if data:
                     # Auto-ACK: respond to DLE polling and data blocks
+                    ack_error = None
                     if self.connected:
-                        sock.sendall(self.ACK)
+                        try:
+                            sock.sendall(self.ACK)
+                        except OSError as exc:
+                            ack_error = exc  # os bytes já recebidos não se perdem
 
                     if self.on_data:
                         try:
@@ -122,6 +126,8 @@ class TCPConnection:
                         except Exception as exc:  # erro de quem consome, não da conexão
                             if self.on_status:
                                 self.on_status(f"Erro ao processar dados: {exc}")
+                    if ack_error is not None:
+                        raise ack_error
                 else:
                     # Connection closed (by the device, or by disconnect())
                     was_running = self.running

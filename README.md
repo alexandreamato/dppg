@@ -106,6 +106,14 @@ python -m pytest tests
 The tests use synthetic signals only. Set `DPPG_MANAGER_DB=/path/to/file.db` to run the
 application against a throwaway database instead of the real one.
 
+The packaged application can check itself, which is how the release build verifies that
+nothing it needs was left out of the bundle:
+
+```bash
+"dist/DPPG Manager.app/Contents/MacOS/DPPG Manager" --self-test   # macOS
+python dppg_manager.py --self-test                                # from source
+```
+
 ## Hardware Setup
 
 ### Vasoquant 1000

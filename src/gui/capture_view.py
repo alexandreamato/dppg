@@ -9,6 +9,7 @@ from typing import Optional, Callable, List
 
 from ..db.operations import DatabaseOps
 from ..db.schema import Exam, Patient
+from ..analysis import hardware_metadata_usable
 from ..capture.connection import TCPConnection
 from ..capture.receiver import DataReceiver
 from ..models import PPGBlock
@@ -167,10 +168,11 @@ class CaptureView(ttk.Frame):
             except Exception as exc:
                 self._events.put(("connect_failed", str(exc)))
             else:
-                if self._closing:  # a tela foi fechada enquanto conectava
+                self._events.put(("connected", connection))
+                # A tela pode ter sido fechada enquanto conectava; nesse caso
+                # ninguém mais vai ler a fila, e a conexão ficaria aberta.
+                if self._closing:
                     connection.disconnect()
-                else:
-                    self._events.put(("connected", connection))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -209,6 +211,14 @@ class CaptureView(ttk.Frame):
                 if self._closing:
                     payload.disconnect()
                     continue
+                if not payload.connected:
+                    # O aparelho aceitou e fechou em seguida: o aviso de perda
+                    # chegou antes deste evento e não pode ser ignorado.
+                    payload.disconnect()
+                    self.connect_btn.config(text="Conectar", state=tk.NORMAL)
+                    self.status_label.config(text="Desconectado", foreground="red")
+                    self._log("Conexão perdida logo após conectar", "error")
+                    continue
                 self.connection = payload
                 self.connect_btn.config(text="Desconectar", state=tk.NORMAL)
                 self.status_label.config(text="Conectado", foreground="green")
@@ -227,12 +237,9 @@ class CaptureView(ttk.Frame):
 
     def _add_block(self, block: PPGBlock):
         self._pending_blocks.append(block)
-        idx = len(self._pending_blocks)
-        exam_str = f"#{block.exam_number} " if block.exam_number else ""
-        mode = "" if _has_hw_metadata(block) else "  [sem metadados]"
         self.blocks_listbox.insert(
-            tk.END,
-            f"Bloco {idx}: {exam_str}{block.label_desc} - {len(block.samples)} amostras{mode}")
+            tk.END, self._block_line(len(self._pending_blocks), block))
+        mode = "" if _has_hw_metadata(block) else " | sem metadados"
         self._log(f"Bloco: {block.label_desc} | {len(block.samples)} amostras | "
                   f"{'#' + str(block.exam_number) if block.exam_number else 'sem num'}{mode}",
                   "block")
@@ -264,6 +271,17 @@ class CaptureView(ttk.Frame):
             self._refresh_patients()
             self.select_patient(patient)
         PatientFormDialog(self, self.db, on_save=on_save)
+
+    @staticmethod
+    def _block_line(idx: int, block: PPGBlock) -> str:
+        exam_str = f"#{block.exam_number} " if block.exam_number else ""
+        mode = "" if _has_hw_metadata(block) else "  [sem metadados]"
+        return f"Bloco {idx}: {exam_str}{block.label_desc} - {len(block.samples)} amostras{mode}"
+
+    def _refresh_block_list(self):
+        self.blocks_listbox.delete(0, tk.END)
+        for idx, block in enumerate(self._pending_blocks, 1):
+            self.blocks_listbox.insert(tk.END, self._block_line(idx, block))
 
     def _save_exam(self):
         if not self._pending_blocks:
@@ -309,7 +327,8 @@ class CaptureView(ttk.Frame):
         without_hw = [b.label_desc for b in blocks if not _has_hw_metadata(b)]
         if without_hw and not messagebox.askyesno(
                 "Sem metadados do aparelho",
-                "Estes canais chegaram sem os metadados do aparelho:\n  "
+                "Estes canais chegaram sem metadados do aparelho, ou com metadados que "
+                "não batem com a curva:\n  "
                 + ", ".join(without_hw) + "\n\n"
                 "Eles serão analisados no modo somente software, que concorda bem "
                 "menos com o laudo do aparelho. Reexportar o exame costuma resolver.\n\n"
@@ -324,8 +343,26 @@ class CaptureView(ttk.Frame):
             return
 
         self._log(f"Exame salvo: {len(blocks)} canais")
+
+        # Only what was saved leaves the list. Blocks that were not selected, or
+        # that arrived while saving, stay here to be saved as another exam.
+        saved = {id(b) for b in blocks}
+        self._pending_blocks = [b for b in self._pending_blocks if id(b) not in saved]
+        self._drain_events()
+        self._refresh_block_list()
+
+        remaining = len(self._pending_blocks)
+        if remaining:
+            messagebox.showinfo(
+                "Salvo",
+                f"Exame salvo com {len(blocks)} canais.\n\n"
+                f"Ainda há {remaining} bloco(s) não salvo(s) na lista.", parent=self)
+            return
         messagebox.showinfo("Salvo", f"Exame salvo com {len(blocks)} canais.", parent=self)
-        self._clear_blocks(log=False)
+        self._drain_events()
+        if self._pending_blocks:  # chegou um bloco enquanto o aviso estava aberto
+            self._refresh_block_list()
+            return
 
         if self.on_exam_saved:
             self.on_exam_saved(exam)
@@ -338,11 +375,16 @@ class CaptureView(ttk.Frame):
         if log:
             self._log("Blocos limpos")
 
+    def confirm_leave(self) -> bool:
+        """Ask before throwing away received blocks. Also used on window close."""
+        self._drain_events()
+        return not self._pending_blocks or messagebox.askyesno(
+            "Blocos não salvos",
+            f"Há {len(self._pending_blocks)} bloco(s) recebido(s) e não salvo(s).\n"
+            "Sair e descartá-los?", parent=self)
+
     def _go_back(self):
-        if self._pending_blocks and not messagebox.askyesno(
-                "Blocos não salvos",
-                f"Há {len(self._pending_blocks)} bloco(s) recebido(s) e não salvo(s).\n"
-                "Sair e descartá-los?", parent=self):
+        if not self.confirm_leave():
             return
         self._disconnect()
         if self.on_back:
@@ -359,9 +401,17 @@ class CaptureView(ttk.Frame):
         connection, self.connection = self.connection, None
         if connection:
             connection.disconnect()
+        # Uma conexão que ficou pronta e ainda não tinha sido adotada pela tela.
+        while True:
+            try:
+                kind, payload = self._events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "connected":
+                payload.disconnect()
         super().destroy()
 
 
 def _has_hw_metadata(block: PPGBlock) -> bool:
-    return (block.hw_baseline is not None and block.hw_peak_index is not None
-            and block.hw_amplitude is not None)
+    """Whether the block will be analysed with the device's own values."""
+    return hardware_metadata_usable(block) and bool(block.hw_To_samples)

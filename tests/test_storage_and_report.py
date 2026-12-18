@@ -121,3 +121,29 @@ def test_pdf_with_unanalysable_channel(tmp_path):
     make_pdf(path, {0xDF: PPGBlock(0xDF, [2000] * 200), 0xE1: PPGBlock(0xE1, [2000] * 5)})
     (page,) = pdf_text(path)
     assert "parâmetros não calculados" in page
+
+
+def test_settings_are_saved_together(db, monkeypatch):
+    db.set_settings({"doctor_name": "A", "doctor_crm": "1"})
+    assert db.get_all_settings() == {"doctor_name": "A", "doctor_crm": "1"}
+
+    def fail():
+        db.session.rollback()
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(db, "_commit", fail)
+    with pytest.raises(RuntimeError):
+        db.set_settings({"doctor_name": "B", "doctor_crm": "2"})
+    assert db.get_all_settings() == {"doctor_name": "A", "doctor_crm": "1"}
+
+
+def test_pdf_cuts_a_word_longer_than_the_line(tmp_path, four_blocks):
+    path = tmp_path / "laudo.pdf"
+    make_pdf(path, four_blocks, diagnosis="W" * 400)
+    runs = [line for line in "".join(pdf_text(path)).splitlines() if set(line) == {"W"}]
+    assert sum(len(line) for line in runs) == 400
+    assert len(runs) > 1 and max(len(line) for line in runs) < 200
+
+
+def test_self_test_passes():
+    from src.selftest import run
+    assert run() == 0
