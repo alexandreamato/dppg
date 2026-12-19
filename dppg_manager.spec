@@ -89,7 +89,11 @@ UNWANTED_DATA = {'botocore', 'panel', 'googleapiclient', 'PyQt5', 'torch',
                  'emoji', 'pandas', 'notebook', 'jupyter', 'IPython',
                  'plotly', 'seaborn', 'altair', 'dask', 'sympy'}
 
-a.datas = [d for d in a.datas if not any(uw in d[0] for uw in UNWANTED_DATA)]
+# Only whole packages are dropped, by the first folder of the path. Matching
+# the name anywhere in the path once removed a file of the toolkit itself
+# (ttk/notebook.tcl), and the packaged application could not open its window.
+a.datas = [d for d in a.datas
+           if d[0].replace('\\', '/').split('/')[0] not in UNWANTED_DATA]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
@@ -132,8 +136,8 @@ if sys.platform == 'darwin':
         entitlements_file=ENTITLEMENTS,
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.5.0',
-            'CFBundleVersion': '1.5.0',
+            'CFBundleShortVersionString': '1.5.1',
+            'CFBundleVersion': '1.5.1',
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },

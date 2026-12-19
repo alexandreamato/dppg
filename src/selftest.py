@@ -101,9 +101,37 @@ def run(report_path: str = None) -> int:
         listener.connect()
         listener.disconnect()
 
+    def main_window():
+        # Importing the screens is not enough: only opening the window shows
+        # whether the files of the toolkit are all inside the package.
+        import tkinter as tk
+        from .gui.app import DPPGManagerApp
+        with tempfile.TemporaryDirectory() as tmp:
+            before = os.environ.get("DPPG_MANAGER_DB")
+            os.environ["DPPG_MANAGER_DB"] = os.path.join(tmp, "window.db")
+            try:
+                try:
+                    application = DPPGManagerApp()
+                except tk.TclError as exc:
+                    if "display" in str(exc).lower():
+                        say("      (no display: window not opened)")
+                        return
+                    raise
+                application.root.update()
+                application._show_capture()
+                application.root.update()
+                application.db.close()
+                application.root.destroy()
+            finally:
+                if before is None:
+                    os.environ.pop("DPPG_MANAGER_DB", None)
+                else:
+                    os.environ["DPPG_MANAGER_DB"] = before
+
     check("analysis and curve fit", analysis)
     check("database, safety copy and PDF", database_and_pdf)
     check("interface modules", interface_modules)
+    check("main window and capture screen", main_window)
 
     say("SELF-TEST " + ("FAILED: " + ", ".join(failures) if failures else "OK"))
     return 1 if failures else 0
