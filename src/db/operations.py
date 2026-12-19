@@ -8,7 +8,10 @@ from typing import Iterable, List, Optional
 
 from sqlalchemy.orm import Session
 
-from .schema import Patient, Exam, ExamChannel, Settings, get_engine, get_session
+from sqlalchemy import func
+
+from .schema import (Patient, Exam, ExamChannel, Settings, DB_PATH, get_engine,
+                     get_session)
 from ..models import PPGBlock
 from ..analysis import calculate_parameters
 
@@ -17,6 +20,7 @@ class DatabaseOps:
     """Database operations wrapper."""
 
     def __init__(self, db_path=None):
+        self.path = db_path or DB_PATH
         self.engine = get_engine(db_path)
         self.session = get_session(self.engine)
 
@@ -168,6 +172,17 @@ class DatabaseOps:
                 .order_by(Exam.exam_date.desc(), Exam.id.desc())
                 .all())
 
+    def exam_summary(self) -> dict:
+        """{patient_id: (number of exams, date of the latest)} in one query."""
+        rows = (self.session.query(Exam.patient_id, func.count(Exam.id), func.max(Exam.exam_date))
+                .group_by(Exam.patient_id).all())
+        return {pid: (count, latest) for pid, count, latest in rows}
+
+    def list_all_exams(self) -> List[Exam]:
+        """Every exam, by patient and date; for the research export."""
+        return (self.session.query(Exam)
+                .order_by(Exam.patient_id, Exam.exam_date, Exam.id).all())
+
     # ---- Exam Channels ----
 
     def add_channel_from_block(self, exam_id: int, block: PPGBlock) -> ExamChannel:
@@ -216,8 +231,14 @@ class DatabaseOps:
         """Decompress and return samples from an ExamChannel."""
         if not channel.samples_blob:
             return []
-        raw = zlib.decompress(channel.samples_blob)
+        try:
+            raw = zlib.decompress(channel.samples_blob)
+        except zlib.error:
+            # A damaged curve must not take the whole exam (or the patient's
+            # other exams) with it: the channel shows up without a signal.
+            return []
         count = len(raw) // 2
+        raw = raw[:count * 2]
         return list(struct.unpack(f"<{count}H", raw))
 
     def channel_to_block(self, channel: ExamChannel) -> PPGBlock:

@@ -40,6 +40,18 @@ exam. The converter address that worked is remembered for the next session.
 
 The report can be saved as PDF or sent straight to a printer.
 
+### Data Safety and Research Export
+
+- **Safety copies.** Once a day, when the application starts, the database is copied to a
+  `Backups` folder beside it (the last 14 copies are kept). *File → Make a safety copy*
+  saves a verified copy anywhere. To restore, close the application and put a copy back
+  in place of `dppg_manager.db`. The copies contain patient data.
+- **Research table.** *File → Export all exams (CSV)* writes one row per stored curve,
+  with the parameters computed by the running version, the grade and the analysis mode.
+  Names and document numbers are left out unless asked for.
+- **Evolution.** For a patient with more than one exam, the exam screen shows To, Vo and
+  grade of every exam side by side.
+
 ### Diagnostic Parameters
 
 | Parameter | Description | Unit |

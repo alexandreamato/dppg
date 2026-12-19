@@ -97,15 +97,7 @@ class PatientFormDialog(tk.Toplevel):
             self.notes.insert("1.0", p.notes)
 
     def _parse_date(self, text: str) -> Optional[date]:
-        text = text.strip()
-        if not text:
-            return None
-        for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
-            try:
-                return datetime.strptime(text, fmt).date()
-            except ValueError:
-                continue
-        return None
+        return parse_date(text)
 
     def _save(self):
         last = self.last_name.get().strip()
@@ -137,6 +129,19 @@ class PatientFormDialog(tk.Toplevel):
             notes=self.notes.get("1.0", tk.END).strip() or None,
         )
 
+        if not self.patient:
+            # The same person registered twice splits their exams between two records
+            twins = [p for p in self.db.search_patients(f"{first} {last}")
+                     if _same_person(p, first, last, dob)]
+            if twins and not messagebox.askyesno(
+                    "Paciente já cadastrado",
+                    f"Já existe um paciente chamado {twins[0].full_name}"
+                    + (f", nascido em {twins[0].date_of_birth.strftime('%d/%m/%Y')}"
+                       if twins[0].date_of_birth else "")
+                    + ".\n\nCadastrar outro com o mesmo nome?",
+                    default="no", icon="warning", parent=self):
+                return
+
         try:
             if self.patient:
                 self.db.update_patient(self.patient.id, **kwargs)
@@ -150,3 +155,37 @@ class PatientFormDialog(tk.Toplevel):
         if self.on_save:
             self.on_save(self.result)
         self.destroy()
+
+
+def parse_date(text: str) -> Optional[date]:
+    """Date typed by hand: 02/03/1970, 2/3/70, 02031970, 02-03-1970 or 1970-03-02.
+
+    A two-digit year is read as the most recent year that is not in the future.
+    """
+    text = text.strip().replace(".", "/").replace("-", "/")
+    if not text:
+        return None
+    if text.isdigit() and len(text) in (6, 8):
+        text = f"{text[:2]}/{text[2:4]}/{text[4:]}"
+    parts = text.split("/")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    try:
+        if len(parts[0]) == 4:                              # 1970/03/02
+            return date(int(parts[0]), int(parts[1]), int(parts[2]))
+        day, month, year = int(parts[0]), int(parts[1]), int(parts[2])
+        if len(parts[2]) <= 2:
+            year += 2000
+            if year > date.today().year:
+                year -= 100
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _same_person(patient, first: str, last: str, dob: Optional[date]) -> bool:
+    from ..db.operations import _fold
+    if (_fold(patient.first_name), _fold(patient.last_name)) != (_fold(first), _fold(last)):
+        return False
+    # Same name and different birth dates are two people
+    return not (dob and patient.date_of_birth and dob != patient.date_of_birth)

@@ -74,6 +74,12 @@ def run(report_path: str = None) -> int:
                 exam = db.save_exam_with_blocks(patient.id, [block], date(2026, 1, 2))
                 stored = db.channel_to_block(exam.channels[0])
                 assert stored.samples == block.samples, "samples changed in the database"
+                from .db import backup
+                from .exporters import export_cohort_csv
+                copy = backup.daily_backup(db.path)
+                assert copy and os.path.getsize(copy) > 0, "no safety copy"
+                table = os.path.join(folder, "selftest.csv")
+                assert export_cohort_csv(db, table) == 1, "research table"
             finally:
                 db.close()
             pdf = os.path.join(folder, "selftest.pdf")
@@ -87,7 +93,7 @@ def run(report_path: str = None) -> int:
         from .gui import app  # noqa: F401  (imports every screen; opens no window)
 
     check("analysis and curve fit", analysis)
-    check("database and PDF", database_and_pdf)
+    check("database, safety copy and PDF", database_and_pdf)
     check("interface modules", interface_modules)
 
     say("SELF-TEST " + ("FAILED: " + ", ".join(failures) if failures else "OK"))

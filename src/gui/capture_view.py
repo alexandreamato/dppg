@@ -123,8 +123,13 @@ class CaptureView(ttk.Frame):
         self.blocks_tree.tag_configure("changed", foreground="#b35900")
         self.blocks_tree.pack(fill=tk.BOTH, expand=True)
         self.blocks_tree.bind("<<TreeviewSelect>>", lambda e: self._show_selected_block())
+        # Keys 1-4 file the selected block under a channel, 0 or Delete leaves it out
+        for key, label in zip("1234", EXAM_CHANNELS):
+            self.blocks_tree.bind(f"<Key-{key}>", lambda e, lb=label: self._assign_selected(lb))
+        for key in ("<Key-0>", "<Delete>", "<BackSpace>"):
+            self.blocks_tree.bind(key, lambda e: self._assign_selected(None))
 
-        ttk.Label(left, text="Salvar o bloco selecionado como:").pack(anchor="w", pady=(6, 2))
+        ttk.Label(left, text="Salvar o bloco selecionado como (teclas 1 a 4; 0 = não salvar):").pack(anchor="w", pady=(6, 2))
         assign = ttk.Frame(left)
         assign.pack(fill=tk.X)
         self._assign_buttons = []
@@ -221,6 +226,15 @@ class CaptureView(ttk.Frame):
                     connection.disconnect()
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def connect_if_known(self):
+        """Connect straight away when an address has already worked before.
+
+        The usual session is: open this screen, export from the device. Having
+        to press Connect first is one step that is easy to forget.
+        """
+        if self.db.get_setting("conn_ip") and not self.connection and not self._connecting:
+            self._toggle_connection()
 
     def _remember_connection(self, connection):
         """An address that worked is the one to offer next time."""
@@ -419,9 +433,9 @@ class CaptureView(ttk.Frame):
             messagebox.showwarning("Paciente", "Selecione um paciente.", parent=self)
             return
 
-        try:
-            exam_date = datetime.strptime(self.date_var.get().strip(), "%d/%m/%Y").date()
-        except ValueError:
+        from .patient_form import parse_date
+        exam_date = parse_date(self.date_var.get())
+        if exam_date is None:
             messagebox.showwarning("Data inválida", "Data do exame no formato DD/MM/AAAA.",
                                    parent=self)
             return

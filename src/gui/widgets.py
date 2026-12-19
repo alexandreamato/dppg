@@ -194,7 +194,7 @@ class DiagnosticChart(tk.Canvas):
             w = self.winfo_reqwidth()
             h = self.winfo_reqheight()
 
-        ml, mb, mt, mr = 40, 28, 15, 12
+        ml, mb, mt, mr = 40, 40, 12, 12
         pw = w - ml - mr
         ph = h - mt - mb
         max_to, max_vo = 50, 15
@@ -227,10 +227,10 @@ class DiagnosticChart(tk.Canvas):
         self.create_line(to_x(24), vo_y(4), to_x(50), vo_y(2), fill="#cccc00")
 
         # Zone labels
-        self.create_text(to_x(10), vo_y(12), text="abnormal",
-                         font=("Helvetica", 10), fill="red")
-        self.create_text(to_x(38), vo_y(12), text="normal",
-                         font=("Helvetica", 10), fill="green")
+        self.create_text(to_x(10), vo_y(1), text="abnormal",
+                         font=("Helvetica", 9), fill="#b00000")
+        self.create_text(to_x(38), vo_y(13.5), text="normal",
+                         font=("Helvetica", 9), fill="#1a7a1a")
 
         # Axes
         self.create_line(ml, h - mb, w - mr, h - mb, fill="black")
@@ -240,7 +240,7 @@ class DiagnosticChart(tk.Canvas):
             x = to_x(v)
             self.create_line(x, h - mb, x, h - mb + 4, fill="black")
             self.create_text(x, h - mb + 14, text=str(v), font=("Helvetica", 10))
-        self.create_text(w // 2, h - 3, text="To (s)", font=("Helvetica", 10))
+        self.create_text(ml + pw / 2, h - 9, text="To (s)", font=("Helvetica", 10))
 
         for v in [0, 5, 10, 15]:
             y = vo_y(v)
@@ -251,6 +251,21 @@ class DiagnosticChart(tk.Canvas):
         # Points
         if points:
             colors = ["blue", "red", "green", "orange"]
+            legend = [(pt[3] if len(pt) > 3 else k + 1, pt[2],
+                       pt[4] if len(pt) > 4 else colors[k % len(colors)])
+                      for k, pt in enumerate(points)]
+            # The names go in a legend, drawn under the points: written beside
+            # the points they piled up whenever two channels had similar values.
+            ly = mt + 6
+            for number, label, color in legend:
+                lx = ml + 8
+                self.create_oval(lx - 5, ly - 5, lx + 5, ly + 5, fill=color, outline="black")
+                self.create_text(lx, ly, text=str(number), font=("Helvetica", 7, "bold"),
+                                 fill="white")
+                self.create_text(lx + 9, ly, text=label, anchor='w',
+                                 font=("Helvetica", 9, "bold"), fill="#333333")
+                ly += 14
+
             for i, point in enumerate(points):
                 to_val, vo_val, label = point[0], point[1], point[2]
                 # Number and color belong to the channel, not to the position
@@ -262,13 +277,8 @@ class DiagnosticChart(tk.Canvas):
                 x = to_x(min(max(to_val, 0), max_to))
                 y = vo_y(min(max(vo_val, 0), max_vo))
                 self.create_oval(x - 6, y - 6, x + 6, y + 6, fill=color, outline="black")
-                # Keep the label inside the canvas when the point is near the right edge
-                if x > ml + pw * 0.7:
-                    self.create_text(x - 12, y - 10, text=f"{number} {label}",
-                                     font=("Helvetica", 9, "bold"), fill=color, anchor='e')
-                else:
-                    self.create_text(x + 12, y - 10, text=f"{number} {label}",
-                                     font=("Helvetica", 9, "bold"), fill=color, anchor='w')
+                self.create_text(x, y, text=str(number), font=("Helvetica", 8, "bold"),
+                                 fill="white")
 
 
 class ParametersTable(ttk.Frame):
@@ -358,20 +368,29 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
     def __init__(self, parent, **kwargs):
         kwargs.setdefault('text', 'Análise Avançada')
         super().__init__(parent, **kwargs)
-        self._text_widget = tk.Text(
-            self, wrap=tk.WORD, height=8, font=("Helvetica", 10),
-            bg='#f9f9f9', relief=tk.FLAT, state=tk.DISABLED,
-            padx=6, pady=4,
-        )
-        self._text_widget.pack(fill=tk.BOTH, expand=True)
-        self._text_widget.tag_configure('header', font=("Helvetica", 10, "bold"))
-        self._text_widget.tag_configure('significant', foreground='red')
-        self._text_widget.tag_configure('normal', foreground='#008099')
+        # Two columns (asymmetry | tourniquet): one tall column did not fit
+        # under the charts and its last lines were cut off.
+        self._columns = []
+        for _ in range(2):
+            text = tk.Text(self, wrap=tk.WORD, height=5, width=40, font=("Helvetica", 10),
+                           bg='#f9f9f9', relief=tk.FLAT, state=tk.DISABLED, padx=6, pady=4)
+            text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 4))
+            text.tag_configure('header', font=("Helvetica", 10, "bold"))
+            text.tag_configure('significant', foreground='red')
+            text.tag_configure('normal', foreground='#008099')
+            self._columns.append(text)
+        self._asymmetry_text, self._tourniquet_text = self._columns
+
+    def text(self) -> str:
+        """Everything the panel shows, for tests."""
+        return "\n".join(t.get('1.0', tk.END).strip() for t in self._columns)
 
     def update_analysis(self, params: dict):
         """Update from dict {label_byte: PPGParameters}."""
-        self._text_widget.config(state=tk.NORMAL)
-        self._text_widget.delete('1.0', tk.END)
+        for text in self._columns:
+            text.config(state=tk.NORMAL)
+            text.delete('1.0', tk.END)
+        left, right = self._asymmetry_text, self._tourniquet_text
 
         has_content = False
 
@@ -382,7 +401,7 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
             asym = bilateral_asymmetry(p_mie, p_mid)
             if asym:
                 has_content = True
-                self._text_widget.insert(tk.END, "Assimetria Bilateral\n", 'header')
+                left.insert(tk.END, "Assimetria Bilateral (MIE × MID, sem garrote)\n", 'header')
                 for attr, pct in asym.items():
                     val_mie = getattr(p_mie, attr)
                     val_mid = getattr(p_mid, attr)
@@ -396,8 +415,7 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
                         severity = " (significativa)"
                     line = (f"  {label}: MIE {val_mie:.1f}{unit} vs MID {val_mid:.1f}{unit}"
                             f" \u2192 {pct:.1f}%{severity}\n")
-                    self._text_widget.insert(tk.END, line, tag)
-                self._text_widget.insert(tk.END, "\n")
+                    left.insert(tk.END, line, tag)
 
         # --- Tourniquet Effect ---
         tq_data = []
@@ -412,7 +430,7 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
 
         if tq_data:
             has_content = True
-            self._text_widget.insert(tk.END, "Efeito do Garrote\n", 'header')
+            right.insert(tk.END, "Efeito do Garrote\n", 'header')
             for limb, p_sem, p_com, eff in tq_data:
                 to_pct = eff.get("To_pct", 0)
                 sign = "+" if to_pct >= 0 else ""
@@ -422,9 +440,10 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
                 tag = 'significant' if comp == "piora" else 'normal'
                 line = (f"  {limb}: To {p_sem.To:.1f}s \u2192 {p_com.To:.1f}s "
                         f"({sign}{to_pct:.1f}%) {interp}\n")
-                self._text_widget.insert(tk.END, line, tag)
+                right.insert(tk.END, line, tag)
 
         if not has_content:
-            self._text_widget.insert(tk.END, "Dados insuficientes para análise avançada.\n")
+            left.insert(tk.END, "Dados insuficientes para análise avançada.\n")
 
-        self._text_widget.config(state=tk.DISABLED)
+        for text in self._columns:
+            text.config(state=tk.DISABLED)

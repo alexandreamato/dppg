@@ -1,10 +1,11 @@
 """Patient list screen - main screen of the application."""
 
 import tkinter as tk
+from datetime import date
 from tkinter import ttk, messagebox
 from typing import Optional, Callable
 
-from ..db.operations import DatabaseOps
+from ..db.operations import DatabaseOps, _fold
 from ..db.schema import Patient
 from .patient_form import PatientFormDialog
 
@@ -34,6 +35,10 @@ class PatientListView(ttk.Frame):
         self.search_var.trace_add("write", lambda *_: self.refresh())
         search_entry = ttk.Entry(top, textvariable=self.search_var, width=25)
         search_entry.pack(side=tk.LEFT, padx=5)
+        search_entry.focus_set()                      # the usual first step is to type a name
+        search_entry.bind("<Return>", self._open_first_match)
+        search_entry.bind("<Escape>", lambda e: self.search_var.set(""))
+        search_entry.bind("<Down>", self._focus_list)
 
         ttk.Button(top, text="Novo Paciente", command=self._new_patient).pack(side=tk.LEFT, padx=10)
         ttk.Button(top, text="Capturar", command=self._on_capture).pack(side=tk.LEFT, padx=5)
@@ -45,11 +50,11 @@ class PatientListView(ttk.Frame):
         columns = ("name", "dob", "gender", "last_exam", "n_exams")
         self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="browse")
 
-        self.tree.heading("name", text="Nome")
-        self.tree.heading("dob", text="Nascimento")
-        self.tree.heading("gender", text="Sexo")
-        self.tree.heading("last_exam", text="Último Exame")
-        self.tree.heading("n_exams", text="Exames")
+        self._headings = {"name": "Nome", "dob": "Nascimento", "gender": "Sexo",
+                          "last_exam": "Último Exame", "n_exams": "Exames"}
+        self._sort = ("name", False)                  # column, descending
+        for column in columns:
+            self.tree.heading(column, command=lambda c=column: self._sort_by(c))
 
         self.tree.column("name", width=250)
         self.tree.column("dob", width=100, anchor="center")
@@ -83,16 +88,53 @@ class PatientListView(ttk.Frame):
         patients = self.db.search_patients(query)
 
         self.tree.delete(*self.tree.get_children())
+        summary = self.db.exam_summary()
+        column, descending = self._sort
+        keys = {
+            "name": lambda p: _fold(p.full_name),
+            "dob": lambda p: p.date_of_birth or date.min,
+            "gender": lambda p: p.gender or "",
+            "last_exam": lambda p: summary.get(p.id, (0, None))[1] or date.min,
+            "n_exams": lambda p: summary.get(p.id, (0, None))[0],
+        }
+        # Sorted by name first, so that ties keep the alphabetical order
+        patients = sorted(sorted(patients, key=keys["name"]), key=keys[column],
+                          reverse=descending)
+        for c, title in self._headings.items():
+            arrow = (" ▼" if descending else " ▲") if c == column else ""
+            self.tree.heading(c, text=title + arrow)
         for p in patients:
             dob_str = p.date_of_birth.strftime("%d/%m/%Y") if p.date_of_birth else ""
-            exams = self.db.list_exams(p.id)
-            last_exam = exams[0].exam_date.strftime("%d/%m/%Y") if exams else ""
-            n_exams = len(exams)
+            n_exams, latest = summary.get(p.id, (0, None))
+            last_exam = latest.strftime("%d/%m/%Y") if latest else ""
             self.tree.insert("", "end", iid=str(p.id),
                              values=(p.full_name, dob_str, p.gender or "", last_exam, n_exams))
 
         n = len(patients)
         self.status_label.config(text=f"{n} paciente" if n == 1 else f"{n} pacientes")
+
+    def _sort_by(self, column: str):
+        """Click on a heading: sort by it; click again: reverse."""
+        current, descending = self._sort
+        if column == current:
+            self._sort = (column, not descending)
+        else:
+            # Dates and counts are more useful with the latest/largest on top
+            self._sort = (column, column in ("last_exam", "n_exams"))
+        self.refresh()
+
+    def _open_first_match(self, _event=None):
+        rows = self.tree.get_children()
+        if rows:
+            self.tree.selection_set(self.tree.selection() or rows[0])
+            self._open_selected()
+
+    def _focus_list(self, _event=None):
+        rows = self.tree.get_children()
+        if rows:
+            self.tree.focus_set()
+            self.tree.selection_set(rows[0])
+            self.tree.focus(rows[0])
 
     def _get_selected_patient(self) -> Optional[Patient]:
         sel = self.tree.selection()
