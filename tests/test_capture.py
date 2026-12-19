@@ -130,39 +130,61 @@ def rows(view):
     return [view.blocks_tree.item(i, "values") for i in view.blocks_tree.get_children()]
 
 
-def test_blocks_start_under_the_channel_the_device_sent(screen):
+def arrive(view, *numbers):
+    """The device sends the newest measurement first; the header byte is the
+    low byte of the measurement number and says nothing about the limb."""
+    for number in numbers:
+        view._add_block(block(number & 0xFF, number))
+
+
+def test_blocks_are_filed_by_the_usual_sequence_of_measurements(screen):
     view, *_ = screen
-    for i, label in enumerate([0xE1, 0xE2, 0xDF, 0xE0]):
-        view._add_block(block(label, 10 + i))
-    assert saved_as(view) == [0xE1, 0xE2, 0xDF, 0xE0]
-    assert [r[5] for r in rows(view)] == ["MID s/ Tq", "MID c/ Tq", "MIE s/ Tq", "MIE c/ Tq"]
-    assert rows(view)[0][1:5] == ("#10", "MID s/ Tq", "25.0", "7.5")
+    arrive(view, 1250, 1249, 1248, 1247)
+    assert saved_as(view) == [0xE2, 0xE1, 0xE0, 0xDF]
+    assert [r[5] for r in rows(view)] == ["MID c/ Tq", "MID s/ Tq", "MIE c/ Tq", "MIE s/ Tq"]
+    assert rows(view)[0][1:5] == ("#1250", "sim", "25.0", "7.5")
     assert view.blocks_hint.cget("text") == ""
 
 
-def test_repeated_measurement_keeps_the_newest_and_can_be_switched_back(screen):
-    view, db, patient, saved, _, answers = screen
-    for i, label in enumerate([0xE1, 0xE1, 0xE2]):         # MID s/ Tq done twice
-        view._add_block(block(label, 10 + i))
-    assert saved_as(view) == [None, 0xE1, 0xE2]
-    assert rows(view)[0][5] == "não salvar"
-    assert "1 bloco(s) fora do exame" in view.blocks_hint.cget("text")
+def test_header_byte_is_not_taken_for_a_limb(screen):
+    view, *_ = screen
+    for number in (301, 300):                               # 0x2D, 0x2C: no such channel
+        view._add_block(block(0xE2, number))                # and a byte that used to mean one
+    assert saved_as(view) == [0xE0, 0xDF]
 
-    view.blocks_tree.selection_set("0")                    # the first one was the good one
-    view._assign_selected(0xE1)
-    assert saved_as(view) == [0xE1, None, 0xE2]
+
+def test_older_measurements_in_the_memory_are_left_out(screen):
+    view, *_ = screen
+    arrive(view, 15, 14, 13, 12, 11, 10)
+    assert saved_as(view) == [0xE2, 0xE1, 0xE0, 0xDF, None, None]
+    assert "2 bloco(s) fora do exame" in view.blocks_hint.cget("text")
+
+
+def test_repeated_measurement_is_corrected_by_hand_and_stays_corrected(screen):
+    view, db, patient, saved, _, answers = screen
+    arrive(view, 14, 13, 12, 11, 10)                        # 11 failed and was done again as 12
+    assert saved_as(view) == [0xE2, 0xE1, 0xE0, 0xDF, None]
+
+    view.blocks_tree.selection_set("4")                     # 10 is the real first measurement
+    view._assign_selected(0xDF)
+    assert saved_as(view) == [0xE2, 0xE1, 0xE0, None, 0xDF]
+    assert rows(view)[3][5] == "não salvar"
+
+    arrive(view, 9)                                         # nothing is reshuffled after that
+    assert saved_as(view) == [0xE2, 0xE1, 0xE0, None, 0xDF, None]
 
     answers["yes"] = True                                   # discard what was left out
     view._save_exam()
     (exam,) = db.list_exams(patient.id)
-    assert sorted((c.label_byte, c.exam_number) for c in exam.channels) == [(0xE1, 10), (0xE2, 12)]
+    assert sorted((c.label_byte, c.exam_number) for c in exam.channels) == [
+        (0xDF, 10), (0xE0, 12), (0xE1, 13), (0xE2, 14)]
     assert view._pending_blocks == [] and saved == [exam]
 
 
-def test_block_recorded_under_the_wrong_channel_can_be_moved(screen):
+def test_block_filed_under_the_wrong_channel_can_be_moved(screen):
     view, db, patient, saved, _, _ = screen
-    view._add_block(block(0xE1, 10))                       # really the left leg
-    view._add_block(block(0xDF, 11))                       # really the right leg
+    arrive(view, 11, 10)
+    assert saved_as(view) == [0xE0, 0xDF]
     view.blocks_tree.selection_set("0")
     view._assign_selected(0xDF)                            # takes the channel from block 2
     assert saved_as(view) == [0xDF, None]
@@ -171,15 +193,16 @@ def test_block_recorded_under_the_wrong_channel_can_be_moved(screen):
     assert saved_as(view) == [0xDF, 0xE1]
     view._save_exam()
     (exam,) = db.list_exams(patient.id)
-    assert sorted((c.label_byte, c.exam_number) for c in exam.channels) == [(0xDF, 10), (0xE1, 11)]
+    assert sorted((c.label_byte, c.exam_number) for c in exam.channels) == [(0xDF, 11), (0xE1, 10)]
     assert {c.label_byte: c.label_desc for c in exam.channels} == {0xDF: "MIE s/ Tq",
                                                                   0xE1: "MID s/ Tq"}
 
 
 def test_blocks_left_out_stay_when_the_user_says_so(screen):
     view, db, patient, saved, _, answers = screen
-    view._add_block(block(0xE1, 10))
-    view._add_block(block(0xE1, 11))
+    arrive(view, 11, 10)
+    view.blocks_tree.selection_set("1")
+    view._assign_selected(None)
     answers["yes"] = False                                  # do not discard
     view._save_exam()
     assert [b.exam_number for b in view._pending_blocks] == [10]
@@ -194,12 +217,25 @@ def test_nothing_marked_to_save(screen):
     assert db.list_exams(patient.id) == [] and "Nenhum bloco está marcado" in shown[-1]
 
 
-def test_unknown_channel_is_left_out_until_assigned(screen):
-    view, *_ = screen
-    view._add_block(block(0xDE, 10))
-    assert saved_as(view) == [None] and rows(view)[0][2] == "Canal 5"
+def test_usual_sequence_can_be_changed_and_is_remembered(screen):
+    from src.gui.capture_view import SEQUENCES, propose_channels
+    view, db, *_ = screen
+    arrive(view, 13, 12, 11, 10)
+    view.sequence_var.set(SEQUENCES["dir_esq_sem"][0])
+    view._sequence_changed()
+    assert saved_as(view) == [0xDF, 0xE1, None, None]       # the two newest, right leg first
+    assert db.get_setting("capture_sequence") == "dir_esq_sem"
+
+    view.sequence_var.set(SEQUENCES["manual"][0])
+    view._sequence_changed()
+    assert saved_as(view) == [None] * 4
+    view.blocks_tree.selection_set("0")
     view._assign_selected(0xE0)
-    assert saved_as(view) == [0xE0]
+    assert saved_as(view) == [0xE0, None, None, None]
+
+    # Without measurement numbers the order of arrival decides, newest first
+    unnumbered = [block(0, None), block(0, None)]
+    assert propose_channels(unnumbered, (0xDF, 0xE1)) == [0xE1, 0xDF]
 
 
 def test_block_arriving_during_the_save_is_kept(screen):

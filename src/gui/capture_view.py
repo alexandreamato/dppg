@@ -36,6 +36,42 @@ SILENCE_WARNING_MS = 6000     # the device polls about once a second
 EXAM_CHANNELS = (0xE1, 0xE2, 0xDF, 0xE0)   # MID s/ Tq, MID c/ Tq, MIE s/ Tq, MIE c/ Tq
 NOT_SAVED = "não salvar"
 
+# The device does not say which limb a curve belongs to: the byte in the block
+# header is only the low byte of the measurement number. What tells the curves
+# apart is the order in which the measurements were made, so the program
+# proposes the channels from the usual order and the user corrects by hand.
+SEQUENCES = {
+    "esq_dir": ("MIE s/ Tq, MIE c/ Tq, MID s/ Tq, MID c/ Tq", (0xDF, 0xE0, 0xE1, 0xE2)),
+    "dir_esq": ("MID s/ Tq, MID c/ Tq, MIE s/ Tq, MIE c/ Tq", (0xE1, 0xE2, 0xDF, 0xE0)),
+    "esq_dir_garrote_depois": ("MIE s/ Tq, MID s/ Tq, MIE c/ Tq, MID c/ Tq",
+                               (0xDF, 0xE1, 0xE0, 0xE2)),
+    "dir_esq_garrote_depois": ("MID s/ Tq, MIE s/ Tq, MID c/ Tq, MIE c/ Tq",
+                               (0xE1, 0xDF, 0xE2, 0xE0)),
+    "esq_dir_sem": ("MIE s/ Tq, MID s/ Tq (sem garrote)", (0xDF, 0xE1)),
+    "dir_esq_sem": ("MID s/ Tq, MIE s/ Tq (sem garrote)", (0xE1, 0xDF)),
+    "manual": ("nenhuma (associar à mão)", ()),
+}
+DEFAULT_SEQUENCE = "esq_dir"
+
+
+def propose_channels(blocks, sequence):
+    """Channel for each block, from the order in which they were measured.
+
+    The newest measurements, as many as the sequence has steps, take its
+    channels from the oldest to the newest; any older block is left out.
+    Without measurement numbers the order of arrival is used, the device
+    sending the newest first.
+    """
+    if all(b.exam_number for b in blocks):
+        oldest_first = sorted(range(len(blocks)), key=lambda i: blocks[i].exam_number)
+    else:
+        oldest_first = list(range(len(blocks) - 1, -1, -1))
+    proposal = [None] * len(blocks)
+    if sequence:
+        for channel, i in zip(sequence, oldest_first[-len(sequence):]):
+            proposal[i] = channel
+    return proposal
+
 # How often the GUI thread collects what the network thread produced (ms).
 POLL_INTERVAL_MS = 100
 
@@ -65,6 +101,8 @@ class CaptureView(ttk.Frame):
         # exam), and its parameters, both keyed by id(block).
         self._assigned = {}
         self._params = {}
+        # After the first correction by hand the program stops proposing
+        self._by_hand = False
         self._events: "queue.Queue" = queue.Queue()
         self._connecting = False
         self._closing = False
@@ -161,17 +199,29 @@ class CaptureView(ttk.Frame):
         left = ttk.Frame(blocks_frame)
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        sequence_row = ttk.Frame(left)
+        sequence_row.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(sequence_row, text="Sequência habitual das medidas:").pack(side=tk.LEFT)
+        chosen = self.db.get_setting("capture_sequence", DEFAULT_SEQUENCE)
+        if chosen not in SEQUENCES:
+            chosen = DEFAULT_SEQUENCE
+        self.sequence_var = tk.StringVar(value=SEQUENCES[chosen][0])
+        self.sequence_combo = ttk.Combobox(
+            sequence_row, textvariable=self.sequence_var, state="readonly", width=40,
+            values=[title for title, _ in SEQUENCES.values()])
+        self.sequence_combo.pack(side=tk.LEFT, padx=6)
+        self.sequence_combo.bind("<<ComboboxSelected>>", lambda e: self._sequence_changed())
+
         columns = ("n", "exam", "sent", "to", "vo", "save")
         self.blocks_tree = ttk.Treeview(left, columns=columns, show="headings",
                                         height=6, selectmode="browse")
         for col, title, width, anchor in (
                 ("n", "Bloco", 45, "center"), ("exam", "Nº", 55, "center"),
-                ("sent", "Enviado como", 105, "center"), ("to", "To (s)", 55, "center"),
+                ("sent", "Metadados", 80, "center"), ("to", "To (s)", 55, "center"),
                 ("vo", "Vo (%)", 55, "center"), ("save", "Salvar como", 110, "center")):
             self.blocks_tree.heading(col, text=title)
             self.blocks_tree.column(col, width=width, anchor=anchor)
         self.blocks_tree.tag_configure("left_out", foreground="#999999")
-        self.blocks_tree.tag_configure("changed", foreground="#b35900")
         self.blocks_tree.pack(fill=tk.BOTH, expand=True)
         self.blocks_tree.bind("<<TreeviewSelect>>", lambda e: self._show_selected_block())
         # Keys 1-4 file the selected block under a channel, 0 or Delete leaves it out
@@ -493,20 +543,33 @@ class CaptureView(ttk.Frame):
     def _add_block(self, block: PPGBlock):
         self._pending_blocks.append(block)
         self._params[id(block)] = calculate_parameters(block)
-        # The channel the device sent is the starting point. A repeated channel
-        # means the measurement was done again: the newest one takes the place,
-        # the earlier one is left out (and can be put back by hand).
-        label = block.label_byte if block.label_byte in EXAM_CHANNELS else None
-        if label is not None:
-            for other in self._pending_blocks[:-1]:
-                if self._assigned.get(id(other)) == label:
-                    self._assigned[id(other)] = None
-        self._assigned[id(block)] = label
+        self._assigned[id(block)] = None
+        self._propose()
         self._refresh_block_list(select=len(self._pending_blocks) - 1)
         mode = "" if _has_hw_metadata(block) else " | sem metadados"
-        self._log(f"Bloco: {block.label_desc} | {len(block.samples)} amostras | "
-                  f"{'#' + str(block.exam_number) if block.exam_number else 'sem num'}{mode}",
-                  "block")
+        self._log(f"Bloco: medida "
+                  f"{'#' + str(block.exam_number) if block.exam_number else 'sem número'}"
+                  f" | {len(block.samples)} amostras{mode}", "block")
+
+    def _sequence(self):
+        for key, (title, channels) in SEQUENCES.items():
+            if title == self.sequence_var.get():
+                return key, channels
+        return DEFAULT_SEQUENCE, SEQUENCES[DEFAULT_SEQUENCE][1]
+
+    def _propose(self):
+        """File the pending blocks by the usual sequence, unless corrected by hand."""
+        if self._by_hand:
+            return
+        proposal = propose_channels(self._pending_blocks, self._sequence()[1])
+        for block, channel in zip(self._pending_blocks, proposal):
+            self._assigned[id(block)] = channel
+
+    def _sequence_changed(self):
+        self.db.set_setting("capture_sequence", self._sequence()[0])
+        self._by_hand = False
+        self._propose()
+        self._refresh_block_list()
 
     # ================================================================
     # Patients / saving
@@ -547,9 +610,7 @@ class CaptureView(ttk.Frame):
             tags = ()
             if label is None:
                 tags, left_out = ("left_out",), left_out + 1
-            elif label != block.label_byte:
-                tags = ("changed",)
-            sent = block.label_desc + ("" if _has_hw_metadata(block) else " *")
+            sent = "sim" if _has_hw_metadata(block) else "não *"
             self.blocks_tree.insert("", tk.END, iid=str(idx), tags=tags, values=(
                 idx + 1,
                 f"#{block.exam_number}" if block.exam_number else "-",
@@ -569,8 +630,8 @@ class CaptureView(ttk.Frame):
         if self._pending_blocks and missing:
             hints.append("Sem bloco para: " + ", ".join(missing) + ".")
         if left_out:
-            hints.append(f"{left_out} bloco(s) fora do exame (em cinza): medida repetida "
-                         "ou canal desconhecido.")
+            hints.append(f"{left_out} bloco(s) fora do exame (em cinza). O aparelho não "
+                         "informa o membro: confira pela ordem das medidas (coluna Nº).")
         if any(not _has_hw_metadata(b) for b in self._pending_blocks):
             hints.append("* sem metadados utilizáveis do aparelho.")
         self.blocks_hint.config(text=" ".join(hints))
@@ -600,6 +661,7 @@ class CaptureView(ttk.Frame):
         if idx is None:
             return
         block = self._pending_blocks[idx]
+        self._by_hand = True
         if label is not None:
             # One curve per channel: whoever had this channel gives it up.
             for other in self._pending_blocks:
@@ -701,6 +763,7 @@ class CaptureView(ttk.Frame):
         self._pending_blocks.clear()
         self._assigned.clear()
         self._params.clear()
+        self._by_hand = False
         self.receiver.clear()
         self._refresh_block_list()
         if log:

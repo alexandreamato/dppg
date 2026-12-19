@@ -63,13 +63,14 @@ ADC_TO_PPG_FACTOR = 27.0
 # MAPEAMENTO DE LABELS
 # =============================================================================
 
-# Mapeamento de bytes de label para descrições clínicas
+# Códigos com que o programa guarda cada curva do exame. O aparelho não informa
+# o membro: o byte do cabeçalho do bloco é o byte baixo do número da medida, e
+# a tela de captura associa as curvas pela ordem das medidas.
 LABEL_DESCRIPTIONS = {
     0xE2: "MID c/ Tq",   # Membro Inferior Direito, com Tourniquet
     0xE1: "MID s/ Tq",   # Membro Inferior Direito, sem Tourniquet
     0xE0: "MIE c/ Tq",   # Membro Inferior Esquerdo, com Tourniquet
     0xDF: "MIE s/ Tq",   # Membro Inferior Esquerdo, sem Tourniquet
-    0xDE: "Canal 5",     # A ser identificado
 }
 
 # Mapeamento de label_byte para colunas na tabela de parâmetros
