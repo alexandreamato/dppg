@@ -557,3 +557,211 @@ def test_silent_connection_tells_what_to_check(screen):
     view._warn_silence(live)                                  # what the timer calls
     assert "sem sinal do aparelho" in view.status_label.cget("text")
     assert "2 bits de parada" in view.log_text.get("1.0", "end")
+
+
+# ---- other bridges: the bridge calls, and RFC 2217 ---------------------------
+
+def test_bridge_that_calls_the_program_is_answered_and_may_call_again():
+    import socket
+    from conftest import raw_block
+    from src.capture.connection import TCPListener
+    from src.capture.receiver import DataReceiver
+
+    blocks, peers = [], []
+    receiver = DataReceiver()
+    receiver.on_block = blocks.append
+    listener = TCPListener(0, "127.0.0.1")
+    listener.on_data = receiver.feed
+    listener.on_peer = peers.append
+    listener.connect()
+    try:
+        for label in (0xE1, 0xDF):                            # second call after a drop
+            bridge = socket.create_connection(("127.0.0.1", listener.port), timeout=3)
+            bridge.settimeout(3)
+            bridge.sendall(b"\x10")
+            assert bridge.recv(16) == b"\x06"
+            bridge.sendall(raw_block(label))
+            assert wait_for(lambda: blocks and blocks[-1].label_byte == label)
+            bridge.close()
+            assert wait_for(lambda: peers and peers[-1] is None)
+        assert peers == ["127.0.0.1", None, "127.0.0.1", None]
+        assert listener.connected                             # still waiting for calls
+    finally:
+        listener.disconnect()
+    assert not listener.connected
+
+
+def test_port_already_taken_is_an_error_not_a_silent_wait():
+    import socket
+    from src.capture.connection import TCPListener
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen(1)
+    listener = TCPListener(taken.getsockname()[1], "127.0.0.1")
+    try:
+        with pytest.raises(OSError):
+            listener.connect()
+        assert not listener.connected
+    finally:
+        taken.close()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_rfc2217_sets_the_line_of_the_remote_port_and_carries_the_exam():
+    """A small RFC 2217 server over a pseudo-terminal stands for the bridge."""
+    serial = pytest.importorskip("serial")
+    import socket
+    import termios
+    import threading
+    import tty
+    import serial.rfc2217
+    from conftest import raw_block
+    from src.capture.receiver import DataReceiver
+    from src.capture.serial_connection import SerialConnection, rfc2217_url
+
+    device, cable = os.openpty()
+    tty.setraw(device)
+
+    class PortWithoutModemLines(serial.Serial):               # a pseudo-terminal has none
+        cts = dsr = ri = cd = False
+
+        def _update_rts_state(self):
+            pass
+
+        def _update_dtr_state(self):
+            pass
+
+        def _update_break_state(self):
+            pass
+
+    remote = PortWithoutModemLines(os.ttyname(cable), 19200, timeout=0.05)  # wrong on purpose
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    stop = threading.Event()
+
+    def bridge():
+        client, _ = server.accept()
+        client.settimeout(0.05)
+        lock = threading.Lock()
+
+        class Writer:
+            def write(self, data):
+                with lock:
+                    client.sendall(data)
+
+        manager = serial.rfc2217.PortManager(remote, Writer())
+        while not stop.is_set():
+            try:
+                data = client.recv(1024)
+                if not data:
+                    break
+                out = b"".join(manager.filter(data))
+                if out:
+                    remote.write(out)
+            except socket.timeout:
+                pass
+            except OSError:
+                break
+            back = remote.read(remote.in_waiting or 1)
+            if back:
+                with lock:
+                    client.sendall(b"".join(manager.escape(back)))
+        client.close()
+
+    thread = threading.Thread(target=bridge, daemon=True)
+    thread.start()
+
+    blocks = []
+    receiver = DataReceiver()
+    receiver.on_block = blocks.append
+    connection = SerialConnection(rfc2217_url("127.0.0.1", server.getsockname()[1]))
+    connection.on_data = receiver.feed
+    connection.connect()
+    try:
+        # the program, not the user, put the remote port at 9600 baud with two stop bits
+        assert wait_for(lambda: remote.baudrate == 9600 and remote.stopbits == 2)
+        assert termios.tcgetattr(remote.fileno())[2] & termios.CSTOPB
+
+        os.write(device, b"\x10")
+        assert wait_for(lambda: _readable(device)) and os.read(device, 16) == b"\x06"
+        wire = raw_block(0xE0)
+        # 0xFF is the escape byte of the protocol: samples that contain it must survive
+        assert wire and connection.connected
+        os.write(device, wire)
+        assert wait_for(lambda: blocks, timeout=5), "the block never arrived"
+        assert blocks[0].label_byte == 0xE0 and blocks[0].hw_To_samples
+    finally:
+        connection.disconnect()
+        stop.set()
+        thread.join(timeout=2)
+        remote.close()
+        server.close()
+        os.close(device)
+
+
+def test_capture_screen_offers_every_kind_of_bridge(screen, monkeypatch):
+    from src.gui import capture_view
+    view, db, *_ = screen
+
+    view.kind_var.set(capture_view.KIND_LISTEN)
+    view._show_connection_fields()
+    assert view.listen_fields.winfo_manager() == "grid"
+    assert view.network_fields.winfo_manager() == ""
+    view.listen_port_var.set("0")
+    view._toggle_connection()
+    assert "Porta inválida" in view.log_text.get("1.0", "end")
+
+    monkeypatch.setattr(capture_view, "local_addresses", lambda: ["192.168.0.10"])
+    import socket
+    free = socket.socket()
+    free.bind(("", 0))
+    port = free.getsockname()[1]
+    free.close()
+    view.listen_port_var.set(str(port))
+    view._toggle_connection()
+    assert wait_for(lambda: (view._drain_events(), view.connection)[1] is not None)
+    assert view.status_label.cget("text") == "Aguardando o conversor"
+    assert f"servidor 192.168.0.10, porta {port}" in view.log_text.get("1.0", "end")
+    assert (db.get_setting("conn_type"), db.get_setting("conn_listen_port")) == (
+        "listen", str(port))
+    view._warn_silence(view.connection)                       # nobody called yet
+    assert "modo cliente TCP" in view.log_text.get("1.0", "end")
+
+    bridge = socket.create_connection(("127.0.0.1", port), timeout=3)
+    bridge.settimeout(3)
+    bridge.sendall(b"\x10")
+    assert bridge.recv(16) == b"\x06"
+    assert wait_for(lambda: (view._drain_events(),
+                             "aparelho detectado" in view.status_label.cget("text"))[1])
+    bridge.close()
+    assert wait_for(lambda: (view._drain_events(),
+                             view.status_label.cget("text") == "Aguardando o conversor")[1])
+    view._toggle_connection()                                 # stop listening
+    assert view.connection is None
+
+    # RFC 2217: same address fields, another way of talking
+    view.kind_var.set(capture_view.KIND_RFC2217)
+    view._show_connection_fields()
+    assert view.network_fields.winfo_manager() == "grid"
+    assert "9600 8N2" in view.network_hint.cget("text")
+    opened = []
+
+    class Fake(capture_view.SerialConnection):
+        def connect(self):
+            opened.append(self.port)
+            self.connected = True
+
+        def disconnect(self):
+            self.connected = False
+
+    monkeypatch.setattr(capture_view, "SerialConnection", Fake)
+    view.ip_var.set("10.0.0.9")
+    view.port_var.set("2217")
+    view._toggle_connection()
+    assert wait_for(lambda: (view._drain_events(), view.connection)[1] is not None)
+    assert opened == ["rfc2217://10.0.0.9:2217"]
+    assert db.get_setting("conn_type") == "rfc2217"
+    again = capture_view.CaptureView(view.master, db)
+    assert again.kind_var.get() == capture_view.KIND_RFC2217
+    again.destroy()

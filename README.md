@@ -141,12 +141,17 @@ python dppg_manager.py --self-test                                # from source
 The device exports exams through an RS-232 serial port, as if to a serial printer:
 **9600 baud, 8 data bits, no parity, 2 stop bits (8N2), no flow control**.
 
-There are two ways to bring that stream to the computer, chosen on the capture screen:
+These are the ways to bring that stream to the computer, chosen on the capture screen:
 
 | Connection | Needs | Notes |
 |------------|-------|-------|
 | **Serial cable (USB)** | a USB-to-RS-232 adapter | pick the port; the software sets 9600 8N2 |
 | **Network (WiFi / TCP)** | a serial-to-network bridge set as a transparent TCP server | the author uses a TGY Cyber WS1C, port 1100 |
+| **Network (bridge calls)** | a bridge set as a transparent TCP client | the software listens on a port of the computer |
+| **Network (RFC 2217)** | a bridge that speaks RFC 2217 | the software sets 9600 8N2 on the bridge |
+
+Any brand of bridge works as long as it offers one of these three modes. The device's serial
+output is a 3.5 mm stereo jack; its own cable ends in a female DB9 for a PC-style port.
 
 A few seconds after connecting, the screen reports whether the device was detected, before
 any exam is exported.

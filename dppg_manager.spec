@@ -65,6 +65,9 @@ a = Analysis(
         'scipy._lib.messagestream',
         'sqlalchemy.dialects.sqlite',
         'PIL._tkinter_finder',
+        # loaded by name when the address is rfc2217://...
+        'serial.rfc2217',
+        'serial.urlhandler.protocol_rfc2217',
     ],
     hookspath=[],
     hooksconfig={},
@@ -122,8 +125,8 @@ if sys.platform == 'darwin':
         bundle_identifier='br.com.amato.dppg-manager',
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.3.0',
-            'CFBundleVersion': '1.3.0',
+            'CFBundleShortVersionString': '1.4.0',
+            'CFBundleVersion': '1.4.0',
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },

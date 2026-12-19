@@ -94,6 +94,12 @@ def run(report_path: str = None) -> int:
         from .capture.serial_connection import serial_available, list_serial_ports
         assert serial_available(), "serial port support is missing from the package"
         list_serial_ports()
+        from .capture.serial_connection import rfc2217_available
+        assert rfc2217_available(), "RFC 2217 support is missing from the package"
+        from .capture.connection import TCPListener
+        listener = TCPListener(0, "127.0.0.1")
+        listener.connect()
+        listener.disconnect()
 
     check("analysis and curve fit", analysis)
     check("database, safety copy and PDF", database_and_pdf)
