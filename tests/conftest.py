@@ -1,4 +1,5 @@
 """Shared fixtures. Every signal here is synthetic: no patient data in the tests."""
+import gc
 import math
 import os
 import sys
@@ -10,6 +11,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.models import PPGBlock  # noqa: E402
 
 GS, EOT = 0x1D, 0x04
+
+
+@pytest.fixture(autouse=True)
+def _collect_tk_leftovers_in_the_main_thread():
+    """Tk objects must be freed by the thread that created them.
+
+    Screens leave reference cycles behind. If the collector happens to run
+    inside a connection thread of a later test, Tcl aborts the whole process.
+    """
+    yield
+    gc.collect()
 
 
 def synthetic_samples(tau_s=8.0, amplitude=150, baseline=2000, recovery=220):

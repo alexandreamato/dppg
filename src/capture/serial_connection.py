@@ -1,4 +1,9 @@
-"""Direct serial connection to the Vasoquant 1000 (RS-232 cable or USB adapter).
+"""Serial connection to the Vasoquant 1000.
+
+Either a port of this computer (RS-232 cable or USB adapter) or a port of a
+network device that speaks RFC 2217, the standard way of driving a remote
+serial port: the address is then ``rfc2217://host:port`` and the line settings
+(9600 baud, 8N2) are sent to the device by this program.
 
 Same interface as TCPConnection, so the capture screen treats both alike.
 Needs the pyserial package.
@@ -11,6 +16,19 @@ BAUD_RATE = 9600          # 8 data bits, no parity, TWO stop bits, no flow contr
 
 
 _NOT_A_CABLE = ("Bluetooth", "debug-console", "wlan-debug")
+
+
+def rfc2217_url(host: str, port: int) -> str:
+    return f"rfc2217://{host}:{port}"
+
+
+def rfc2217_available() -> bool:
+    try:
+        import serial.rfc2217  # noqa: F401
+        import serial.urlhandler.protocol_rfc2217  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def serial_available() -> bool:
@@ -52,11 +70,13 @@ class SerialConnection:
 
     def _open(self):
         import serial
-        return serial.Serial(
-            port=self.port, baudrate=BAUD_RATE, bytesize=serial.EIGHTBITS,
-            parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_TWO,
-            timeout=self.READ_TIMEOUT, write_timeout=2.0,
-            xonxoff=False, rtscts=False, dsrdtr=False)
+        line = dict(baudrate=BAUD_RATE, bytesize=serial.EIGHTBITS,
+                    parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_TWO,
+                    timeout=self.READ_TIMEOUT, xonxoff=False, rtscts=False, dsrdtr=False)
+        if "://" in self.port:
+            # the network port of pyserial refuses a write timeout
+            return serial.serial_for_url(self.port, **line)
+        return serial.Serial(port=self.port, write_timeout=2.0, **line)
 
     def connect(self):
         self.serial = self._open()
