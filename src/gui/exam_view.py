@@ -10,6 +10,7 @@ from ..models import PPGBlock, PPGParameters
 from ..analysis import calculate_parameters
 from ..exporters import export_csv, export_json
 from ..report.templates import CHANNEL_POINT_INFO
+from .evolution_view import EvolutionDialog
 from .widgets import PPGCanvas, DiagnosticChart, ParametersTable, AdvancedAnalysisPanel
 
 
@@ -32,34 +33,45 @@ class ExamView(ttk.Frame):
         self._build_ui()
 
     def _build_ui(self):
-        # Top bar
+        # Top bar, in two lines: a long patient name must not push the buttons
+        # out of the window.
         top = ttk.Frame(self)
-        top.pack(fill=tk.X, padx=10, pady=5)
+        top.pack(fill=tk.X, padx=10, pady=(5, 0))
 
         ttk.Button(top, text="< Voltar", command=self._go_back).pack(side=tk.LEFT)
-
+        ttk.Button(top, text="Gerar Laudo", command=self._on_report).pack(side=tk.RIGHT, padx=3)
         self.header_label = ttk.Label(top, text="", font=("Helvetica", 13, "bold"))
         self.header_label.pack(side=tk.LEFT, padx=(20, 10))
 
+        bar = ttk.Frame(self)
+        bar.pack(fill=tk.X, padx=10, pady=(4, 5))
+
         # Exam selector: a patient can have several exams
-        ttk.Label(top, text="Exame:").pack(side=tk.LEFT)
+        ttk.Label(bar, text="Exame:").pack(side=tk.LEFT)
         self.exam_var = tk.StringVar()
-        self.exam_combo = ttk.Combobox(top, textvariable=self.exam_var, width=26,
+        self.exam_combo = ttk.Combobox(bar, textvariable=self.exam_var, width=26,
                                        state="readonly")
         self.exam_combo.pack(side=tk.LEFT, padx=5)
         self.exam_combo.bind("<<ComboboxSelected>>", self._on_exam_selected)
+        # Only useful, and only enabled, when there is more than one exam
+        self.evolution_btn = ttk.Button(bar, text="Evolução", command=self._show_evolution)
+        self.evolution_btn.pack(side=tk.LEFT, padx=3)
 
-        # Buttons
-        btn_frame = ttk.Frame(top)
-        btn_frame.pack(side=tk.RIGHT)
-        ttk.Button(btn_frame, text="Gerar Laudo", command=self._on_report).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_frame, text="CSV", command=self._export_csv).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_frame, text="JSON", command=self._export_json).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_frame, text="Excluir Exame", command=self._delete_exam).pack(side=tk.LEFT, padx=3)
+        ttk.Button(bar, text="Excluir Exame", command=self._delete_exam).pack(side=tk.RIGHT, padx=3)
+        ttk.Button(bar, text="JSON", command=self._export_json).pack(side=tk.RIGHT, padx=3)
+        ttk.Button(bar, text="CSV", command=self._export_csv).pack(side=tk.RIGHT, padx=3)
+        ttk.Label(bar, text="Exportar curvas:").pack(side=tk.RIGHT, padx=(10, 2))
 
         # Shown only when a channel had to be analysed without device metadata
         self.mode_label = ttk.Label(self, text="", foreground="#b35900",
                                     font=("Helvetica", 10, "bold"))
+
+        # The fixed-height parts are packed first, from the bottom, so that on a
+        # small window it is the curves that shrink, not the analysis that is cut.
+        self.advanced_panel = AdvancedAnalysisPanel(self, padding=5)
+        self.advanced_panel.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(0, 5))
+        bottom = ttk.Frame(self)
+        bottom.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=5)
 
         # Charts grid (2x2)
         self.charts_frame = charts_frame = ttk.Frame(self)
@@ -76,7 +88,7 @@ class ExamView(ttk.Frame):
             for col_idx, (lb, title) in enumerate(row):
                 frame = ttk.LabelFrame(charts_frame, text=title, padding=3)
                 frame.grid(row=row_idx, column=col_idx, sticky='nsew', padx=3, pady=3)
-                canvas = PPGCanvas(frame, height=120)
+                canvas = PPGCanvas(frame, height=90)
                 canvas.pack(fill=tk.BOTH, expand=True)
                 self.charts[lb] = canvas
 
@@ -86,9 +98,6 @@ class ExamView(ttk.Frame):
         charts_frame.rowconfigure(1, weight=1)
 
         # Bottom area: params table + diagnostic chart
-        bottom = ttk.Frame(self)
-        bottom.pack(fill=tk.X, padx=10, pady=5)
-
         # Parameters table
         params_frame = ttk.LabelFrame(bottom, text="Parâmetros", padding=5)
         params_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
@@ -100,10 +109,6 @@ class ExamView(ttk.Frame):
         diag_frame.pack(side=tk.RIGHT, padx=(5, 0))
         self.diag_chart = DiagnosticChart(diag_frame, width=260, height=185)
         self.diag_chart.pack()
-
-        # Advanced analysis panel
-        self.advanced_panel = AdvancedAnalysisPanel(self, padding=5)
-        self.advanced_panel.pack(fill=tk.X, padx=10, pady=(0, 5))
 
     @staticmethod
     def _exam_title(exam: Exam) -> str:
@@ -125,6 +130,7 @@ class ExamView(ttk.Frame):
         titles = [f"{self._exam_title(e)} ({len(self._exams) - i}º)"
                   for i, e in enumerate(self._exams)]
         self.exam_combo['values'] = titles
+        self.evolution_btn.config(state=tk.NORMAL if len(self._exams) > 1 else tk.DISABLED)
         for i, e in enumerate(self._exams):
             if e.id == exam.id:
                 self.exam_combo.current(i)
@@ -180,6 +186,10 @@ class ExamView(ttk.Frame):
 
         # Update advanced analysis panel
         self.advanced_panel.update_analysis(self.params)
+
+    def _show_evolution(self):
+        if self.patient:
+            EvolutionDialog(self, self.db, self.patient)
 
     def _on_exam_selected(self, _event=None):
         idx = self.exam_combo.current()

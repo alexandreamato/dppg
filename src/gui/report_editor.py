@@ -48,7 +48,8 @@ class ReportEditorView(ttk.Frame):
         complaints_frame = ttk.LabelFrame(self, text="Queixas do Paciente", padding=5)
         complaints_frame.pack(fill=tk.X, padx=10, pady=5)
 
-        self.complaints_text = tk.Text(complaints_frame, height=3, font=("Helvetica", 10))
+        self.complaints_text = tk.Text(complaints_frame, height=3, font=("Helvetica", 10),
+                                       undo=True)
         self.complaints_text.pack(fill=tk.X)
 
         # Diagnosis
@@ -59,7 +60,8 @@ class ReportEditorView(ttk.Frame):
         btn_bar.pack(fill=tk.X, pady=(0, 5))
         ttk.Button(btn_bar, text="Regenerar Texto", command=self._regenerate_clicked).pack(side=tk.LEFT)
 
-        self.diagnosis_text = tk.Text(diag_frame, font=("Courier", 10), wrap=tk.WORD)
+        self.diagnosis_text = tk.Text(diag_frame, font=("Courier", 10), wrap=tk.WORD,
+                                      undo=True, maxundo=200)
         self.diagnosis_text.pack(fill=tk.BOTH, expand=True)
 
         # Bottom buttons
@@ -69,6 +71,12 @@ class ReportEditorView(ttk.Frame):
         ttk.Button(bottom, text="Salvar Textos", command=self._save_texts).pack(side=tk.LEFT, padx=5)
         ttk.Button(bottom, text="Gerar PDF", command=self._generate_pdf).pack(side=tk.RIGHT, padx=5)
         ttk.Button(bottom, text="Imprimir Laudo", command=self._print_report).pack(side=tk.RIGHT, padx=5)
+
+        # Cmd on macOS, Ctrl elsewhere
+        mod = "Command" if sys.platform == "darwin" else "Control"
+        for text in (self.complaints_text, self.diagnosis_text):
+            text.bind(f"<{mod}-s>", lambda e: (self._save_texts(), "break")[1])
+            text.bind(f"<{mod}-p>", lambda e: (self._print_report(), "break")[1])
 
     def load_exam(self, exam: Exam, patient: Patient, blocks: Dict[int, PPGBlock]):
         """Load exam data for report editing."""
@@ -192,9 +200,15 @@ class ReportEditorView(ttk.Frame):
 
         try:
             self._write_pdf(filepath)
-            messagebox.showinfo("PDF Gerado", f"Laudo salvo em:\n{filepath}", parent=self)
         except Exception as e:
             messagebox.showerror("Erro", f"Erro ao gerar PDF:\n{e}", parent=self)
+            return
+        if messagebox.askyesno("PDF Gerado", f"Laudo salvo em:\n{filepath}\n\nAbrir agora?",
+                               parent=self):
+            try:
+                printing.open_file(filepath)
+            except Exception as e:
+                messagebox.showerror("Erro", f"Não foi possível abrir o PDF:\n{e}", parent=self)
 
     def _print_report(self):
         """Print the report without having to save a PDF first."""

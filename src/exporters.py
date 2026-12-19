@@ -130,3 +130,79 @@ def export_json(
         json.dump(data, f, indent=2)
 
     return filename
+
+
+COHORT_COLUMNS = [
+    "patient_id", "sex", "birth_date", "age_at_exam", "exam_id", "exam_date",
+    "channel", "limb", "tourniquet", "device_exam_number", "samples",
+    "To_s", "Th_s", "Ti_s", "Vo_percent", "Fo_percent_s", "tau_s",
+    "grade", "pump", "hardware_assisted", "app_version",
+]
+
+_LIMB = {0xE2: ("right", "yes"), 0xE1: ("right", "no"),
+         0xE0: ("left", "yes"), 0xDF: ("left", "no")}
+
+
+def export_cohort_csv(db, filename: str, include_names: bool = False) -> int:
+    """One row per stored curve, for every exam in the database.
+
+    Parameters are computed again with the current analysis, so the file says
+    what this version of the application reports. Names and document numbers
+    stay out unless asked for: the file is meant for research tables.
+    Returns the number of rows written.
+    """
+    import csv
+    from . import __version__
+    from .diagnosis.classifier import classify_channel, classify_pump
+
+    columns = list(COHORT_COLUMNS)
+    if include_names:
+        columns[1:1] = ["last_name", "first_name", "document"]
+
+    def number(value, digits):
+        return "" if value is None else f"{value:.{digits}f}"
+
+    rows = 0
+    with open(filename, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=columns)
+        writer.writeheader()
+        for exam in db.list_all_exams():
+            patient = exam.patient
+            born = patient.date_of_birth
+            age = ""
+            if born and exam.exam_date:
+                age = exam.exam_date.year - born.year - (
+                    (exam.exam_date.month, exam.exam_date.day) < (born.month, born.day))
+            for channel in exam.channels:
+                block = db.channel_to_block(channel)
+                p = calculate_parameters(block)
+                limb, tourniquet = _LIMB.get(channel.label_byte, ("", ""))
+                row = {
+                    "patient_id": patient.id,
+                    "sex": patient.gender or "",
+                    "birth_date": born.isoformat() if born else "",
+                    "age_at_exam": age,
+                    "exam_id": exam.id,
+                    "exam_date": exam.exam_date.isoformat() if exam.exam_date else "",
+                    "channel": block.label_desc,
+                    "limb": limb,
+                    "tourniquet": tourniquet,
+                    "device_exam_number": block.exam_number or "",
+                    "samples": len(block.samples),
+                    "To_s": number(p.To if p else None, 1),
+                    "Th_s": number(p.Th if p else None, 1),
+                    "Ti_s": number(p.Ti if p else None, 0),
+                    "Vo_percent": number(p.Vo if p else None, 1),
+                    "Fo_percent_s": number(p.Fo if p else None, 0),
+                    "tau_s": number(p.tau if p else None, 2),
+                    "grade": classify_channel(p.To).value if p else "",
+                    "pump": classify_pump(p.Vo) if p else "",
+                    "hardware_assisted": ("yes" if p.hardware_assisted else "no") if p else "",
+                    "app_version": __version__,
+                }
+                if include_names:
+                    row.update(last_name=patient.last_name, first_name=patient.first_name,
+                               document=patient.id_number or "")
+                writer.writerow(row)
+                rows += 1
+    return rows

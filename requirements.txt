@@ -3,3 +3,4 @@ reportlab>=4.0
 matplotlib>=3.5
 numpy>=1.20
 scipy>=1.7
+pyserial>=3.5

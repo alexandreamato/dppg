@@ -63,3 +63,13 @@ def print_pdf(path: str, printer: Optional[str] = None, copies: int = 1) -> None
         raise RuntimeError(f"Não foi possível chamar o sistema de impressão: {exc}") from exc
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "A impressora recusou o trabalho.")
+
+
+def open_file(path: str) -> None:
+    """Open a file (or show a folder) with the program the system uses for it."""
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606  (Windows only)
+    elif sys.platform == "darwin":
+        subprocess.run(["open", path], check=False, timeout=15)
+    else:
+        subprocess.run(["xdg-open", path], check=False, timeout=15)

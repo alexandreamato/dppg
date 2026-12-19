@@ -25,7 +25,7 @@ jobs:
           cache: 'pip'
 
       - name: Install dependencies
-        run: pip install pyinstaller numpy scipy matplotlib reportlab sqlalchemy pillow
+        run: pip install pyinstaller numpy scipy matplotlib reportlab sqlalchemy pillow pyserial
 
       - name: Run tests
         run: |
@@ -79,7 +79,7 @@ jobs:
           cache: 'pip'
 
       - name: Install dependencies
-        run: pip install pyinstaller numpy scipy matplotlib reportlab sqlalchemy pillow
+        run: pip install pyinstaller numpy scipy matplotlib reportlab sqlalchemy pillow pyserial
 
       - name: Run tests
         run: |

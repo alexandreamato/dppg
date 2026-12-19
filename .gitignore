@@ -65,6 +65,9 @@ icon.iconset/
 
 # Database
 dppg_manager.db
+# Automatic safety copies of the database (patient data)
+Backups/
+*.db.partial
 
 # Article (local only, not for repo — contains patient PDFs/PII)
 article/

@@ -300,3 +300,260 @@ def test_report_is_printed_from_a_temporary_file_that_is_removed(tmp_path, monke
     view.destroy()
     root.destroy()
     db.close()
+
+
+# ---- other screens ---------------------------------------------------------
+
+@pytest.fixture
+def tkroot():
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+def test_patient_list_sorts_by_the_clicked_heading(tkroot, tmp_path):
+    from src.gui.patient_list import PatientListView
+    db = DatabaseOps(str(tmp_path / "t.db"))
+    ana = db.add_patient("Ávila", "Ana")
+    bia = db.add_patient("Borges", "Bia")
+    caio = db.add_patient("Castro", "Caio")
+    db.save_exam_with_blocks(bia.id, [block(0xE1, 1)], date(2026, 5, 1))
+    db.save_exam_with_blocks(caio.id, [block(0xE1, 2)], date(2025, 1, 1))
+    db.save_exam_with_blocks(caio.id, [block(0xE1, 3)], date(2025, 2, 1))
+    view = PatientListView(tkroot, db)
+
+    def names():
+        return [view.tree.item(i, "values")[0].split(",")[0] for i in view.tree.get_children()]
+
+    assert names() == ["Ávila", "Borges", "Castro"]          # accent does not push Á to the end
+    view._sort_by("last_exam")
+    assert names() == ["Borges", "Castro", "Ávila"]          # latest first
+    view._sort_by("n_exams")
+    assert names() == ["Castro", "Borges", "Ávila"]
+    view._sort_by("n_exams")
+    assert names() == ["Ávila", "Borges", "Castro"]
+    assert view.tree.heading("n_exams")["text"].endswith("▲")
+
+    opened = []
+    view.on_open_patient = opened.append
+    view.search_var.set("cas")
+    view._open_first_match()
+    assert [p.id for p in opened] == [caio.id]
+    view.destroy()
+    db.close()
+
+
+def test_exam_screen_shows_asymmetry_and_tourniquet_side_by_side(tkroot, tmp_path):
+    from src.gui.exam_view import ExamView
+    db = DatabaseOps(str(tmp_path / "t.db"))
+    patient = db.add_patient("Teste", "Paciente")
+    exam = db.save_exam_with_blocks(
+        patient.id, [block(lb, i) for i, lb in enumerate([0xE1, 0xE2, 0xDF, 0xE0])],
+        date(2026, 1, 2))
+    view = ExamView(tkroot, db)
+    view.load_exam(exam, patient)
+    panel = view.advanced_panel
+    assert "Assimetria Bilateral" in panel._asymmetry_text.get("1.0", "end")
+    assert "Efeito do Garrote" in panel._tourniquet_text.get("1.0", "end")
+    assert "MIE: To" in panel.text() and "MID: To" in panel.text()
+    view.destroy()
+    db.close()
+
+
+def test_dates_typed_by_hand():
+    from src.gui.patient_form import parse_date
+    assert parse_date("02/03/1970") == date(1970, 3, 2)
+    assert parse_date("2/3/70") == date(1970, 3, 2)
+    assert parse_date("02031970") == date(1970, 3, 2)
+    assert parse_date("02-03-1970") == parse_date("02.03.1970") == date(1970, 3, 2)
+    assert parse_date("1970-03-02") == date(1970, 3, 2)
+    assert parse_date("1/1/05") == date(2005, 1, 1)
+    assert parse_date("31/12/99") == date(1999, 12, 31)      # not 2099
+    for bad in ("", "31/02/2020", "abc", "12/2020", "1/1/1/1", "00/01/2020"):
+        assert parse_date(bad) is None
+
+
+def test_registering_the_same_person_twice_asks_first(tkroot, tmp_path, monkeypatch):
+    from tkinter import messagebox
+    from src.gui.patient_form import PatientFormDialog
+    db = DatabaseOps(str(tmp_path / "t.db"))
+    db.add_patient("Conceição", "João", date_of_birth=date(1960, 1, 1))
+    asked = []
+    answer = {"yes": False}
+    monkeypatch.setattr(messagebox, "askyesno",
+                        lambda *a, **k: asked.append(a[1]) or answer["yes"])
+    monkeypatch.setattr(PatientFormDialog, "grab_set", lambda self: None)
+    monkeypatch.setattr(PatientFormDialog, "wait_window", lambda self, *a: None, raising=False)
+
+    def fill(last, first, dob=""):
+        form = PatientFormDialog(tkroot, db)
+        form.last_name.insert(0, last)
+        form.first_name.insert(0, first)
+        form.dob.insert(0, dob)
+        form._save()
+        if form.winfo_exists():
+            form.destroy()
+
+    fill("conceicao", "JOAO")                                # same person, typed without accents
+    assert len(asked) == 1 and len(db.list_patients()) == 1
+    fill("Conceição", "João", "05/05/1980")                  # namesake born on another day
+    assert len(asked) == 1 and len(db.list_patients()) == 2
+    answer["yes"] = True
+    fill("Conceição", "João", "01/01/1960")
+    assert len(asked) == 2 and len(db.list_patients()) == 3
+    db.close()
+
+
+def test_evolution_lists_every_exam_oldest_first(tkroot, tmp_path):
+    from src.gui.evolution_view import EvolutionDialog, evolution_rows
+    db = DatabaseOps(str(tmp_path / "t.db"))
+    patient = db.add_patient("Teste", "Paciente")
+    db.save_exam_with_blocks(patient.id, [block(0xE1, 2), block(0xDF, 3)], date(2026, 6, 1))
+    db.save_exam_with_blocks(patient.id, [block(0xE1, 1)], date(2025, 6, 1))
+    rows = evolution_rows(db, patient.id)
+    assert [r["date"] for r in rows] == [date(2025, 6, 1), date(2026, 6, 1)]
+    assert sorted(rows[1]["channels"]) == [0xDF, 0xE1]
+
+    dialog = EvolutionDialog(tkroot, db, patient)
+    lines = [dialog.tree.item(i, "values") for i in dialog.tree.get_children()]
+    assert [l[0] for l in lines] == ["01/06/2025", "01/06/2026", "Variação"]
+    assert lines[0][1].startswith("25.0 s") and lines[0][3] == "—"   # MIE missing in 2025
+    assert lines[2][1] == "To igual" and lines[2][3] == "—"
+    dialog.destroy()
+    db.close()
+
+
+# ---- serial cable ----------------------------------------------------------
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a pseudo-terminal")
+def test_serial_port_answers_the_polling_and_delivers_a_whole_block():
+    """A pseudo-terminal stands for the cable: the test plays the device."""
+    pytest.importorskip("serial")
+    import termios
+    import tty
+    from conftest import raw_block
+    from src.capture.receiver import DataReceiver
+    from src.capture.serial_connection import SerialConnection
+
+    device, cable = os.openpty()
+    tty.setraw(device)
+    blocks = []
+    receiver = DataReceiver()
+    receiver.on_block = blocks.append
+    connection = SerialConnection(os.ttyname(cable))
+    connection.on_data = receiver.feed
+    connection.connect()
+    try:
+        # two stop bits and no flow control really reached the port
+        flags = termios.tcgetattr(connection.serial.fileno())
+        assert flags[2] & termios.CSTOPB and not flags[0] & termios.IXON
+
+        os.write(device, b"\x10")                             # polling
+        assert wait_for(lambda: _readable(device)) and os.read(device, 16) == b"\x06"
+
+        wire = raw_block(0xE1)
+        for i in range(0, len(wire), 37):                     # arrives in pieces
+            os.write(device, wire[i:i + 37])
+            time.sleep(0.005)
+        assert wait_for(lambda: blocks), "the block never arrived"
+        assert blocks[0].label_byte == 0xE1 and blocks[0].hw_To_samples
+    finally:
+        connection.disconnect()
+        os.close(device)
+        os.close(cable)
+    assert not connection.connected
+
+
+def _readable(fd):
+    import select
+    return bool(select.select([fd], [], [], 0)[0])
+
+
+def test_serial_cable_pulled_out_is_reported():
+    pytest.importorskip("serial")
+    from src.capture.serial_connection import SerialConnection
+
+    class Port:
+        in_waiting = 0
+
+        def read(self, n):
+            raise OSError("device disconnected")
+
+        def write(self, data):
+            pass
+
+        def close(self):
+            pass
+
+    lost = []
+    connection = SerialConnection("COM9")
+    connection._open = lambda: Port()
+    connection.on_disconnect = lambda: lost.append(True)
+    connection.connect()
+    assert wait_for(lambda: lost) and not connection.connected
+    connection.disconnect()
+
+
+def test_capture_screen_switches_between_network_and_serial(screen, monkeypatch):
+    from src.gui import capture_view
+    view, db, *_ = screen
+    monkeypatch.setattr(capture_view, "list_serial_ports",
+                        lambda: [("/dev/cu.usbserial-1", "USB Serial")])
+    assert view.kind_var.get() == capture_view.KIND_NETWORK
+    assert view.network_fields.winfo_manager() == "grid"
+    assert view.serial_fields.winfo_manager() == ""
+
+    view.kind_var.set(capture_view.KIND_SERIAL)
+    view._show_connection_fields()
+    assert view.serial_fields.winfo_manager() == "grid"
+    assert view.network_fields.winfo_manager() == ""
+    assert view.serial_var.get() == "/dev/cu.usbserial-1"     # the only port is offered
+
+    opened = []
+
+    class FakeSerial(capture_view.SerialConnection):
+        def connect(self):
+            opened.append(self.port)
+            self.connected = True
+
+        def disconnect(self):
+            self.connected = False
+
+    monkeypatch.setattr(capture_view, "SerialConnection", FakeSerial)
+    view._toggle_connection()
+    assert wait_for(lambda: (view._drain_events(), view.connection)[1] is not None)
+    assert opened == ["/dev/cu.usbserial-1"]
+    assert (db.get_setting("conn_type"), db.get_setting("conn_serial_port")) == (
+        "serial", "/dev/cu.usbserial-1")
+
+    # the device speaks: the screen says so
+    view.connection.on_data(b"\x10")
+    view._drain_events()
+    assert "aparelho detectado" in view.status_label.cget("text")
+
+    again = capture_view.CaptureView(view.master, db)        # next session
+    assert again.kind_var.get() == capture_view.KIND_SERIAL
+    assert again.serial_fields.winfo_manager() == "grid"
+    again.destroy()
+
+
+def test_silent_connection_tells_what_to_check(screen):
+    view, *_ = screen
+
+    class Live:
+        connected, host, port = True, "10.0.0.7", 2101
+
+        def disconnect(self):
+            self.connected = False
+
+    live = Live()
+    view._events.put(("connected", live))
+    view._drain_events()
+    view._warn_silence(live)                                  # what the timer calls
+    assert "sem sinal do aparelho" in view.status_label.cget("text")
+    assert "2 bits de parada" in view.log_text.get("1.0", "end")

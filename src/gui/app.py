@@ -1,13 +1,18 @@
 """Main application window with navigation between screens."""
 
+import os
 import sys
 import traceback
 import tkinter as tk
-from tkinter import ttk, messagebox
+from datetime import date
+from tkinter import ttk, messagebox, filedialog
 from typing import Optional, Dict
 
 from .. import __version__
+from ..db import backup
 from ..db.operations import DatabaseOps
+from ..exporters import export_cohort_csv
+from ..report.printing import open_file
 from ..db.schema import Patient, Exam
 from ..models import PPGBlock
 from ..analysis import calculate_parameters
@@ -36,6 +41,11 @@ class DPPGManagerApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.db = DatabaseOps()
+        self._backup_error = None
+        try:
+            backup.daily_backup(self.db.path)
+        except Exception as exc:          # never keep the application from opening
+            self._backup_error = str(exc)
 
         # Menu bar
         self._build_menu()
@@ -55,9 +65,23 @@ class DPPGManagerApp:
 
         # Show patient list
         self._show_patient_list()
+        if self._backup_error:
+            self.root.after(300, lambda: messagebox.showwarning(
+                "Cópia de segurança",
+                "A cópia de segurança automática de hoje não foi feita:\n"
+                f"{self._backup_error}\n\nUse Arquivo > Fazer cópia de segurança.",
+                parent=self.root))
 
     def _build_menu(self):
         menubar = tk.Menu(self.root)
+
+        file_menu = tk.Menu(menubar, tearoff=0)
+        file_menu.add_command(label="Exportar todos os exames (CSV)...",
+                              command=self._export_cohort)
+        file_menu.add_separator()
+        file_menu.add_command(label="Fazer cópia de segurança...", command=self._backup_now)
+        file_menu.add_command(label="Mostrar a pasta dos dados", command=self._show_data_folder)
+        menubar.add_cascade(label="Arquivo", menu=file_menu)
 
         edit_menu = tk.Menu(menubar, tearoff=0)
         edit_menu.add_command(label="Configurações", command=self._show_settings)
@@ -79,6 +103,69 @@ class DPPGManagerApp:
             "Erro inesperado",
             f"{exc_type.__name__}: {exc}\n\nA operação não foi concluída.",
             parent=self.root)
+
+    # ================================================================
+    # File menu
+    # ================================================================
+
+    def _backup_now(self):
+        path = filedialog.asksaveasfilename(
+            title="Fazer cópia de segurança", defaultextension=".db",
+            filetypes=[("Banco de dados", "*.db")],
+            initialfile=f"dppg_manager_{date.today().isoformat()}.db", parent=self.root)
+        if not path:
+            return
+        if os.path.abspath(path) == os.path.abspath(self.db.path):
+            messagebox.showerror("Cópia de segurança",
+                                 "Escolha outro lugar: este é o próprio banco em uso.",
+                                 parent=self.root)
+            return
+        try:
+            self.db.session.commit()
+            backup.copy_database(self.db.path, path)
+        except Exception as exc:
+            messagebox.showerror("Cópia de segurança", f"A cópia não foi feita:\n{exc}",
+                                 parent=self.root)
+            return
+        messagebox.showinfo(
+            "Cópia de segurança",
+            f"Cópia conferida e salva em:\n{path}\n\n"
+            "O arquivo contém dados de pacientes: guarde em lugar protegido.",
+            parent=self.root)
+
+    def _show_data_folder(self):
+        try:
+            open_file(os.path.dirname(os.path.abspath(self.db.path)))
+        except Exception as exc:
+            messagebox.showerror("Erro", str(exc), parent=self.root)
+
+    def _export_cohort(self):
+        if not self.db.exam_summary():
+            messagebox.showinfo("Exportar", "Ainda não há exames para exportar.",
+                                parent=self.root)
+            return
+        names = messagebox.askyesnocancel(
+            "Exportar todos os exames",
+            "A tabela terá uma linha por curva, com os parâmetros calculados por esta "
+            "versão.\n\nIncluir nome e documento dos pacientes?\n\n"
+            "Para tabelas de pesquisa, responda Não: os pacientes saem só com o número.",
+            default="no", parent=self.root)
+        if names is None:
+            return
+        path = filedialog.asksaveasfilename(
+            title="Exportar todos os exames", defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")],
+            initialfile=f"dppg_exames_{date.today().isoformat()}.csv", parent=self.root)
+        if not path:
+            return
+        try:
+            rows = export_cohort_csv(self.db, path, include_names=names)
+        except Exception as exc:
+            messagebox.showerror("Exportar", f"A tabela não foi salva:\n{exc}",
+                                 parent=self.root)
+            return
+        messagebox.showinfo("Exportar", f"{rows} curvas exportadas para:\n{path}",
+                            parent=self.root)
 
     def _on_close(self):
         """Closing the window must not silently discard captured blocks or text."""
@@ -113,10 +200,11 @@ class DPPGManagerApp:
         if exams:
             self._show_exam_view(exams[0], patient)
         else:
-            messagebox.showinfo("Sem exames",
-                                f"Paciente {patient.full_name} não tem exames.\n"
-                                "Use 'Capturar' para adquirir dados.",
-                                parent=self.root)
+            if messagebox.askyesno("Sem exames",
+                                   f"Paciente {patient.full_name} ainda não tem exames.\n\n"
+                                   "Abrir a captura para receber um exame do aparelho?",
+                                   parent=self.root):
+                self._show_capture(patient)
 
     def _show_capture(self, patient: Patient = None):
         self._clear_container()
@@ -127,6 +215,7 @@ class DPPGManagerApp:
             view.select_patient(patient)
         view.pack(fill=tk.BOTH, expand=True)
         self._current_view = view
+        view.connect_if_known()
 
     def _open_saved_exam(self, exam: Exam):
         """After a capture is saved, go straight to the exam just stored."""
