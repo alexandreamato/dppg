@@ -85,7 +85,7 @@ Standalone executables — no Python required:
 | **Windows** | [DPPG-Manager-Windows.zip](https://github.com/alexandreamato/dppg/releases/latest/download/DPPG-Manager-Windows.zip) | ~56 MB |
 | **macOS** | [DPPG-Manager-macOS.zip](https://github.com/alexandreamato/dppg/releases/latest/download/DPPG-Manager-macOS.zip) | ~86 MB |
 
-> **macOS**: After extracting, right-click the app and select "Open" on first launch to bypass Gatekeeper.
+> **macOS**: from version 1.5.0 the application is signed and notarized (`scripts/sign_macos.sh`) and opens with a double click. For earlier versions, right-click the app and select "Open" on first launch.
 
 See all releases: [github.com/alexandreamato/dppg/releases](https://github.com/alexandreamato/dppg/releases)
 
@@ -170,7 +170,7 @@ The software receives data through the device's printer-emulation export protoco
 1. Device sends **DLE** (0x10) to check if "printer" is online
 2. Software responds with **ACK** (0x06)
 3. User exports exam on the device
-4. Device transmits binary packet: channel label + raw PPG samples (4 Hz, 16-bit LE) + hardware-computed metadata
+4. Device transmits binary packet: one-byte label (the low byte of the measurement number) + raw PPG samples (4 Hz, 16-bit LE) + hardware-computed metadata. The device does not say which limb a curve belongs to: the capture screen files the curves by the usual sequence of measurements, and the user corrects by hand
 5. Software responds with **ACK** to confirm receipt
 
 ### Signal Processing

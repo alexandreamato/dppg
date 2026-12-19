@@ -208,26 +208,23 @@ class DiagnosticChart(tk.Canvas):
         def vo_y(v):
             return mt + ph - (v / max_vo) * ph
 
-        # Zones
+        # Zones: the same limits the classification uses (To 20 and 25 s, Vo 3%)
         self.create_rectangle(to_x(0), vo_y(max_vo), to_x(max_to), vo_y(0),
                               fill="#ccffcc", outline="")
-        self.create_rectangle(to_x(20), vo_y(max_vo), to_x(24), vo_y(2),
+        self.create_rectangle(to_x(20), vo_y(max_vo), to_x(25), vo_y(3),
                               fill="#ffffcc", outline="")
-        self.create_polygon(to_x(24), vo_y(4), to_x(50), vo_y(2), to_x(24), vo_y(2),
-                            fill="#ffffcc", outline="")
         self.create_rectangle(to_x(0), vo_y(max_vo), to_x(20), vo_y(0),
                               fill="#ffcccc", outline="")
-        self.create_rectangle(to_x(0), vo_y(2), to_x(max_to), vo_y(0),
+        self.create_rectangle(to_x(0), vo_y(3), to_x(max_to), vo_y(0),
                               fill="#ffcccc", outline="")
 
         # Borders
         self.create_line(to_x(20), vo_y(0), to_x(20), vo_y(max_vo), fill="#cc0000")
-        self.create_line(to_x(24), vo_y(2), to_x(24), vo_y(max_vo), fill="#cccc00")
-        self.create_line(to_x(0), vo_y(2), to_x(max_to), vo_y(2), fill="#cc0000")
-        self.create_line(to_x(24), vo_y(4), to_x(50), vo_y(2), fill="#cccc00")
+        self.create_line(to_x(25), vo_y(3), to_x(25), vo_y(max_vo), fill="#cccc00")
+        self.create_line(to_x(0), vo_y(3), to_x(max_to), vo_y(3), fill="#cc0000")
 
         # Zone labels
-        self.create_text(to_x(10), vo_y(1), text="abnormal",
+        self.create_text(to_x(10), vo_y(1.5), text="abnormal",
                          font=("Helvetica", 9), fill="#b00000")
         self.create_text(to_x(38), vo_y(13.5), text="normal",
                          font=("Helvetica", 9), fill="#1a7a1a")

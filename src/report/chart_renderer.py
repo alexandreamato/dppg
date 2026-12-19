@@ -7,7 +7,6 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.patches import Polygon as MplPolygon
 
 from ..config import ESTIMATED_SAMPLING_RATE, ADC_TO_PPG_FACTOR, LABEL_DESCRIPTIONS
 from ..models import PPGBlock, PPGParameters
@@ -110,36 +109,22 @@ def render_diagnostic_chart(points: List[Tuple[float, float, str]],
     max_to = 50
     max_vo = 15
 
-    # Zone backgrounds
-    # Green (normal) - full background
-    ax.axvspan(24, max_to, ymin=0, ymax=1, color='#ccffcc', zorder=0)
-
-    # Yellow (borderline) - To 20-24
-    ax.axvspan(20, 24, ymin=2/max_vo, ymax=1, color='#ffffcc', zorder=1)
-
-    # Yellow triangle: (24,4)-(50,2)-(24,2)
-    triangle = MplPolygon(
-        [[24, 4], [50, 2], [24, 2]],
-        closed=True, facecolor='#ffffcc', edgecolor='none', zorder=1
-    )
-    ax.add_patch(triangle)
-
-    # Red (abnormal) - To <= 20
+    # Zones: the same limits the classification uses (To 20 and 25 s, Vo 3%)
+    ax.axvspan(25, max_to, ymin=0, ymax=1, color='#ccffcc', zorder=0)
+    ax.axvspan(20, 25, ymin=3/max_vo, ymax=1, color='#ffffcc', zorder=1)
     ax.axvspan(0, 20, color='#ffcccc', zorder=2)
-
-    # Red - Vo <= 2 (bottom strip, right of To=20)
-    ax.fill_between([20, max_to], [0, 0], [2, 2], color='#ffcccc', zorder=2)
+    ax.fill_between([20, max_to], [0, 0], [3, 3], color='#ffcccc', zorder=2)
 
     # Border lines
     ax.axvline(x=20, color='#cc0000', linewidth=0.8, zorder=3)
-    ax.axvline(x=24, color='#cccc00', linewidth=0.8, ymin=2/max_vo, zorder=3)
-    ax.axhline(y=2, color='#cc0000', linewidth=0.8, xmin=20/max_to, zorder=3)
-    ax.plot([24, 50], [4, 2], color='#cccc00', linewidth=0.8, zorder=3)
+    ax.axvline(x=25, color='#cccc00', linewidth=0.8, ymin=3/max_vo, zorder=3)
+    ax.axhline(y=3, color='#cc0000', linewidth=0.8, xmin=20/max_to, zorder=3)
 
     # Zone labels
     ax.text(10, 12, "abnormal", ha='center', fontsize=7, color='red', zorder=4)
     ax.text(38, 12, "normal", ha='center', fontsize=7, color='green', zorder=4)
-    ax.text(30, 3, "Border line", ha='center', fontsize=6, color='#999900', zorder=4)
+    ax.text(22.5, 7, "Border line", ha='center', va='center', rotation=90,
+            fontsize=6, color='#999900', zorder=4)
 
     # Data points
     colors = ['blue', 'red', 'green', 'orange']

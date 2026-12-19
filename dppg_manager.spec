@@ -8,6 +8,11 @@ block_cipher = None
 
 # Stripping symbols saves space on macOS and Linux. On Windows it damages the
 # DLLs and the application stops at an "Error" box before it starts.
+# Signing is optional and only for macOS: scripts/sign_macos.sh sets the
+# identity. Without it the application is built unsigned, as in the CI.
+CODESIGN_IDENTITY = os.environ.get('DPPG_CODESIGN_IDENTITY') or None
+ENTITLEMENTS = 'packaging/entitlements.plist' if CODESIGN_IDENTITY else None
+
 STRIP = sys.platform != 'win32'
 
 # Aggressive exclusions — Anaconda bundles too much
@@ -102,8 +107,8 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
+    codesign_identity=CODESIGN_IDENTITY,
+    entitlements_file=ENTITLEMENTS,
     icon='dppg.icns' if sys.platform == 'darwin' else 'dppg.ico',
 )
 
@@ -123,10 +128,12 @@ if sys.platform == 'darwin':
         name='DPPG Manager.app',
         icon='dppg.icns',
         bundle_identifier='br.com.amato.dppg-manager',
+        codesign_identity=CODESIGN_IDENTITY,
+        entitlements_file=ENTITLEMENTS,
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.4.0',
-            'CFBundleVersion': '1.4.0',
+            'CFBundleShortVersionString': '1.5.0',
+            'CFBundleVersion': '1.5.0',
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },
