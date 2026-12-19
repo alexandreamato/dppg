@@ -115,7 +115,7 @@ def screen(tmp_path, monkeypatch):
 
 
 def block(label, number):
-    b = PPGBlock(label, synthetic_samples(), number)
+    b = PPGBlock(label, synthetic_samples(movements=8), number)
     b.hw_baseline, b.hw_peak_index, b.hw_amplitude = 2000, 72, 150
     b.hw_To_samples, b.hw_Th_samples, b.hw_Ti, b.hw_Fo_x100 = 100, 20, 12, 4500
     b.hw_end_index, b.hw_flags = 172, 0
@@ -141,9 +141,23 @@ def test_blocks_are_filed_by_the_usual_sequence_of_measurements(screen):
     view, *_ = screen
     arrive(view, 1250, 1249, 1248, 1247)
     assert saved_as(view) == [0xE2, 0xE1, 0xE0, 0xDF]
-    assert [r[5] for r in rows(view)] == ["MID c/ Tq", "MID s/ Tq", "MIE c/ Tq", "MIE s/ Tq"]
-    assert rows(view)[0][1:5] == ("#1250", "sim", "25.0", "7.5")
+    assert [r[6] for r in rows(view)] == ["MID c/ Tq", "MID s/ Tq", "MIE c/ Tq", "MIE s/ Tq"]
+    assert rows(view)[0][1:6] == ("#1250", "sim", "25.0", "7.5", "Boa")
     assert view.blocks_hint.cget("text") == ""
+
+
+def test_measurement_to_repeat_is_pointed_out_while_the_patient_is_there(screen):
+    view, *_ = screen
+    arrive(view, 11)
+    weak = PPGBlock(10, synthetic_samples(amplitude=10, movements=8), 10)   # Vo 0.5%
+    view._add_block(weak)
+    assert [r[5] for r in rows(view)] == ["Boa", "Repetir"]
+    assert "Medida a repetir (bloco 2)" in view.blocks_hint.cget("text")
+    view.blocks_tree.selection_set("1")
+    view._show_selected_block()
+    assert "Sinal quase ausente" in view.preview_label.cget("text")
+    view._assign_selected(None)                              # left out: nothing to warn about
+    assert "Medida a repetir" not in view.blocks_hint.cget("text")
 
 
 def test_header_byte_is_not_taken_for_a_limb(screen):
@@ -168,7 +182,7 @@ def test_repeated_measurement_is_corrected_by_hand_and_stays_corrected(screen):
     view.blocks_tree.selection_set("4")                     # 10 is the real first measurement
     view._assign_selected(0xDF)
     assert saved_as(view) == [0xE2, 0xE1, 0xE0, None, 0xDF]
-    assert rows(view)[3][5] == "não salvar"
+    assert rows(view)[3][6] == "não salvar"
 
     arrive(view, 9)                                         # nothing is reshuffled after that
     assert saved_as(view) == [0xE2, 0xE1, 0xE0, None, 0xDF, None]

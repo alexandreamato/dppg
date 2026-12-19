@@ -148,6 +148,14 @@ def test_pdf_cuts_a_word_longer_than_the_line(tmp_path, four_blocks):
 
 
 def test_self_test_passes():
+    # The self-test opens the main window. The Python of some CI machines
+    # cannot always start Tk (the screen tests skip for the same reason);
+    # the packaged application runs this same self-test in the build.
+    tk = pytest.importorskip("tkinter")
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("Tk cannot start here")
     from src.selftest import run
     assert run() == 0
 

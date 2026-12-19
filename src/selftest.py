@@ -97,6 +97,9 @@ def run(report_path: str = None) -> int:
         from .capture.serial_connection import rfc2217_available
         assert rfc2217_available(), "RFC 2217 support is missing from the package"
         from .capture.connection import TCPListener
+        from .derived import assess_quality
+        from .models import PPGBlock
+        assess_quality(PPGBlock(0xDF, _synthetic_samples(), 1))
         listener = TCPListener(0, "127.0.0.1")
         listener.connect()
         listener.disconnect()
