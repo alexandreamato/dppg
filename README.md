@@ -22,7 +22,7 @@ The Elcat Vasoquant 1000 is a digital photoplethysmography (D-PPG) device used f
 
 ### Key Features
 
-- **Device data export** — receives exams exported by the Vasoquant 1000 via serial or WiFi bridge
+- **Device data export** — receives exams exported by the Vasoquant 1000 through a serial cable (USB adapter) or a serial-to-WiFi bridge
 - **5 standard parameters** — To, Th, Ti, Vo, Fo (agreement assessed against official Vasoscreen reports)
 - **3 novel analyses** — exponential time constant (tau), bilateral asymmetry index, quantified tourniquet effect
 - **Patient management** — SQLite database with exam history
@@ -138,20 +138,22 @@ python dppg_manager.py --self-test                                # from source
 
 ## Hardware Setup
 
-### Vasoquant 1000
+The device exports exams through an RS-232 serial port, as if to a serial printer:
+**9600 baud, 8 data bits, no parity, 2 stop bits (8N2), no flow control**.
 
-The device communicates via RS-232 serial at 9600 baud, 8N2 (8 data bits, no parity, **2 stop bits**).
+There are two ways to bring that stream to the computer, chosen on the capture screen:
 
-### WiFi Bridge (Optional)
+| Connection | Needs | Notes |
+|------------|-------|-------|
+| **Serial cable (USB)** | a USB-to-RS-232 adapter | pick the port; the software sets 9600 8N2 |
+| **Network (WiFi / TCP)** | a serial-to-network bridge set as a transparent TCP server | the author uses a TGY Cyber WS1C, port 1100 |
 
-A serial-to-WiFi bridge (e.g., TGY Cyber WS1C) enables wireless connectivity:
+A few seconds after connecting, the screen reports whether the device was detected, before
+any exam is exported.
 
-| Setting | Value |
-|---------|-------|
-| IP | 192.168.0.234 |
-| TCP Port | 1100 |
-| Baud | 9600 |
-| Config | 8N2 |
+**[docs/CONEXAO.md](docs/CONEXAO.md)** explains how to replicate either setup: bridge
+configuration, cabling, alternatives (Raspberry Pi with `socat` or `ser2net`) and a
+troubleshooting table. It is written in Portuguese, with an English summary.
 
 ## How It Works
 

@@ -11,12 +11,18 @@ from ..db.operations import DatabaseOps
 from ..db.schema import Exam, Patient
 from ..analysis import hardware_metadata_usable, calculate_parameters
 from ..capture.connection import TCPConnection
+from ..capture.serial_connection import (SerialConnection, list_serial_ports,
+                                         serial_available)
 from ..capture.receiver import DataReceiver
 from ..models import PPGBlock
 from ..config import DEFAULT_HOST, DEFAULT_PORT, LABEL_DESCRIPTIONS
 from .widgets import PPGCanvas
 
 # The four channels of an exam, in the order they are usually recorded.
+KIND_NETWORK = "Rede (WiFi / TCP)"
+KIND_SERIAL = "Cabo serial (USB)"
+SILENCE_WARNING_MS = 6000     # the device polls about once a second
+
 EXAM_CHANNELS = (0xE1, 0xE2, 0xDF, 0xE0)   # MID s/ Tq, MID c/ Tq, MIE s/ Tq, MIE c/ Tq
 NOT_SAVED = "não salvar"
 
@@ -43,6 +49,8 @@ class CaptureView(ttk.Frame):
         self.on_exam_saved: Optional[Callable[[Exam], None]] = None
 
         self._pending_blocks: List[PPGBlock] = []
+        self._heard = None          # connection the device has already spoken on
+        self._alive_job = None
         # Channel each pending block will be saved as (None = left out of the
         # exam), and its parameters, both keyed by id(block).
         self._assigned = {}
@@ -68,19 +76,40 @@ class CaptureView(ttk.Frame):
         conn_frame = ttk.LabelFrame(self, text="Conexão", padding=10)
         conn_frame.pack(fill=tk.X, padx=10, pady=5)
 
-        ttk.Label(conn_frame, text="IP:").grid(row=0, column=0)
-        self.ip_var = tk.StringVar(value=self.db.get_setting("conn_ip", DEFAULT_HOST))
-        ttk.Entry(conn_frame, textvariable=self.ip_var, width=15).grid(row=0, column=1, padx=5)
+        # Two ways of reaching the device: through a serial-to-network bridge
+        # (WiFi or cabled) or with a serial cable plugged into this computer.
+        self.kind_var = tk.StringVar(
+            value=KIND_SERIAL if self.db.get_setting("conn_type") == "serial" else KIND_NETWORK)
+        kind = ttk.Combobox(conn_frame, textvariable=self.kind_var, state="readonly", width=20,
+                            values=[KIND_NETWORK, KIND_SERIAL])
+        kind.grid(row=0, column=0, padx=(0, 10))
+        kind.bind("<<ComboboxSelected>>", lambda e: self._show_connection_fields())
 
-        ttk.Label(conn_frame, text="Porta:").grid(row=0, column=2, padx=(10, 0))
+        self.network_fields = ttk.Frame(conn_frame)
+        ttk.Label(self.network_fields, text="IP:").pack(side=tk.LEFT)
+        self.ip_var = tk.StringVar(value=self.db.get_setting("conn_ip", DEFAULT_HOST))
+        ttk.Entry(self.network_fields, textvariable=self.ip_var, width=15).pack(side=tk.LEFT, padx=5)
+        ttk.Label(self.network_fields, text="Porta:").pack(side=tk.LEFT, padx=(10, 0))
         self.port_var = tk.StringVar(value=self.db.get_setting("conn_port", str(DEFAULT_PORT)))
-        ttk.Entry(conn_frame, textvariable=self.port_var, width=8).grid(row=0, column=3, padx=5)
+        ttk.Entry(self.network_fields, textvariable=self.port_var, width=8).pack(side=tk.LEFT, padx=5)
+
+        self.serial_fields = ttk.Frame(conn_frame)
+        ttk.Label(self.serial_fields, text="Porta serial:").pack(side=tk.LEFT)
+        self.serial_var = tk.StringVar(value=self.db.get_setting("conn_serial_port"))
+        self.serial_combo = ttk.Combobox(self.serial_fields, textvariable=self.serial_var,
+                                         width=28)
+        self.serial_combo.pack(side=tk.LEFT, padx=5)
+        ttk.Button(self.serial_fields, text="Atualizar", width=9,
+                   command=self._refresh_serial_ports).pack(side=tk.LEFT)
+        ttk.Label(self.serial_fields, text="9600 baud, 8N2",
+                  foreground="gray").pack(side=tk.LEFT, padx=8)
 
         self.connect_btn = ttk.Button(conn_frame, text="Conectar", command=self._toggle_connection)
-        self.connect_btn.grid(row=0, column=4, padx=20)
+        self.connect_btn.grid(row=0, column=2, padx=20)
 
         self.status_label = ttk.Label(conn_frame, text="Desconectado", foreground="red")
-        self.status_label.grid(row=0, column=5, padx=10)
+        self.status_label.grid(row=0, column=3, padx=10)
+        self._show_connection_fields()
 
         # Log
         log_frame = ttk.LabelFrame(self, text="Log de Comunicação", padding=5)
@@ -180,6 +209,47 @@ class CaptureView(ttk.Frame):
     # Connection
     # ================================================================
 
+    def _show_connection_fields(self):
+        serial = self.kind_var.get() == KIND_SERIAL
+        (self.network_fields if serial else self.serial_fields).grid_forget()
+        (self.serial_fields if serial else self.network_fields).grid(row=0, column=1)
+        if serial:
+            self._refresh_serial_ports()
+
+    def _refresh_serial_ports(self):
+        ports = [device for device, _ in list_serial_ports()]
+        self.serial_combo['values'] = ports
+        if not self.serial_var.get() and ports:
+            self.serial_var.set(ports[0])
+
+    def _new_connection(self):
+        """The connection the fields describe, or None (with the reason logged)."""
+        if self.kind_var.get() == KIND_SERIAL:
+            if not serial_available():
+                self._log("Conexão serial indisponível: instale o pacote pyserial.", "error")
+                return None
+            port = self.serial_var.get().strip()
+            if not port:
+                self._log("Escolha a porta serial (com o adaptador USB conectado, "
+                          "clique em Atualizar).", "error")
+                return None
+            self._log(f"Abrindo {port} (9600 baud, 8N2)...")
+            return SerialConnection(port)
+
+        host = self.ip_var.get().strip()
+        try:
+            port = int(self.port_var.get().strip())
+            if not 0 < port < 65536:
+                raise ValueError
+        except ValueError:
+            self._log("Porta inválida: use um número entre 1 e 65535.", "error")
+            return None
+        if not host:
+            self._log("Informe o IP do conversor.", "error")
+            return None
+        self._log(f"Conectando a {host}:{port}...")
+        return TCPConnection(host, port)
+
     def _toggle_connection(self):
         if self._connecting:
             return
@@ -189,25 +259,24 @@ class CaptureView(ttk.Frame):
             self._connect()
 
     def _connect(self):
-        host = self.ip_var.get().strip()
-        try:
-            port = int(self.port_var.get().strip())
-            if not 0 < port < 65536:
-                raise ValueError
-        except ValueError:
-            self._log("Porta inválida: use um número entre 1 e 65535.", "error")
+        connection = self._new_connection()
+        if connection is None:
             return
-        if not host:
-            self._log("Informe o IP do conversor.", "error")
-            return
-
-        self._log(f"Conectando a {host}:{port}...")
         self._connecting = True
         self.connect_btn.config(state=tk.DISABLED)
         self.status_label.config(text="Conectando...", foreground="orange")
 
-        connection = TCPConnection(host, port)
-        connection.on_data = self.receiver.feed
+        heard = []
+
+        def on_data(data):
+            # The first byte from the device (it polls about once a second)
+            # tells cabling and serial settings are right.
+            if not heard:
+                heard.append(True)
+                self._events.put(("alive", connection))
+            self.receiver.feed(data)
+
+        connection.on_data = on_data
         connection.on_disconnect = lambda: self._events.put(("lost", connection))
         connection.on_status = lambda msg: self._events.put(("error", msg))
 
@@ -233,14 +302,34 @@ class CaptureView(ttk.Frame):
         The usual session is: open this screen, export from the device. Having
         to press Connect first is one step that is easy to forget.
         """
-        if self.db.get_setting("conn_ip") and not self.connection and not self._connecting:
+        if self.connection or self._connecting:
+            return
+        if self.kind_var.get() == KIND_SERIAL:
+            known = self.serial_var.get() in [d for d, _ in list_serial_ports()]
+        else:
+            known = bool(self.db.get_setting("conn_ip"))
+        if known:
             self._toggle_connection()
+
+    def _warn_silence(self, connection):
+        """Connected for a while and not one byte: say what to check."""
+        self._alive_job = None
+        if self._closing or connection is not self.connection or self._heard is connection:
+            return
+        self.status_label.config(text="Conectado - sem sinal do aparelho", foreground="orange")
+        self._log("Nenhum sinal do aparelho ainda. Confira: aparelho ligado, cabo, "
+                  "9600 baud com 8 bits, sem paridade e 2 bits de parada, sem controle "
+                  "de fluxo. Veja docs/CONEXAO.md.", "error")
 
     def _remember_connection(self, connection):
         """An address that worked is the one to offer next time."""
         try:
-            self.db.set_settings({"conn_ip": connection.host,
-                                  "conn_port": str(connection.port)})
+            if isinstance(connection, SerialConnection):
+                self.db.set_settings({"conn_type": "serial",
+                                      "conn_serial_port": connection.port})
+            else:
+                self.db.set_settings({"conn_type": "tcp", "conn_ip": connection.host,
+                                      "conn_port": str(connection.port)})
         except Exception as exc:
             self._log(f"Não foi possível guardar o endereço: {exc}", "error")
 
@@ -291,7 +380,14 @@ class CaptureView(ttk.Frame):
                 self._remember_connection(payload)
                 self.connect_btn.config(text="Desconectar", state=tk.NORMAL)
                 self.status_label.config(text="Conectado", foreground="green")
-                self._log("Conectado - aguardando dados...")
+                self._log("Conectado - aguardando o aparelho...")
+                self._alive_job = self.after(SILENCE_WARNING_MS, self._warn_silence, payload)
+            elif kind == "alive":
+                if payload is self.connection:
+                    self.status_label.config(text="Conectado - aparelho detectado",
+                                             foreground="green")
+                    self._log("Aparelho detectado. Exporte o exame no aparelho.")
+                    self._heard = payload
             elif kind == "connect_failed":
                 self._connecting = False
                 self.connect_btn.config(text="Conectar", state=tk.NORMAL)
@@ -537,6 +633,12 @@ class CaptureView(ttk.Frame):
 
     def destroy(self):
         self._closing = True
+        if self._alive_job is not None:
+            try:
+                self.after_cancel(self._alive_job)
+            except tk.TclError:
+                pass
+            self._alive_job = None
         if self._poll_job is not None:
             try:
                 self.after_cancel(self._poll_job)
