@@ -13,6 +13,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.utils import ImageReader
 
 from ..models import PPGBlock
+from ..derived import tourniquet_correction_text
 from ..analysis import (
     calculate_parameters, bilateral_asymmetry, tourniquet_effect, exact_to,
 )
@@ -530,6 +531,9 @@ def _draw_advanced_analysis(c: Canvas, y: float, params: Dict) -> float:
                     f"{limb}: To {p_sem.To:.1f}s \u2192 {p_com.To:.1f}s "
                     f"({sign}{to_pct:.1f}%) {interp}"
                 )
+                share = tourniquet_correction_text(exact_to(p_sem), exact_to(p_com))
+                if share:
+                    tq_parts[-1] += f"; {share}"
     if tq_parts:
         lines.append(("Efeito do garrote: ", tq_parts))
 

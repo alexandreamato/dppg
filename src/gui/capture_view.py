@@ -10,6 +10,7 @@ from typing import Optional, Callable, List
 from ..db.operations import DatabaseOps
 from ..db.schema import Exam, Patient
 from ..analysis import hardware_metadata_usable, calculate_parameters
+from ..derived import assess_quality, REPEAT
 from ..capture.connection import TCPConnection, TCPListener, local_addresses
 from ..capture.serial_connection import (SerialConnection, list_serial_ports,
                                          serial_available, rfc2217_available, rfc2217_url)
@@ -101,6 +102,7 @@ class CaptureView(ttk.Frame):
         # exam), and its parameters, both keyed by id(block).
         self._assigned = {}
         self._params = {}
+        self._quality = {}
         # After the first correction by hand the program stops proposing
         self._by_hand = False
         self._events: "queue.Queue" = queue.Queue()
@@ -212,13 +214,14 @@ class CaptureView(ttk.Frame):
         self.sequence_combo.pack(side=tk.LEFT, padx=6)
         self.sequence_combo.bind("<<ComboboxSelected>>", lambda e: self._sequence_changed())
 
-        columns = ("n", "exam", "sent", "to", "vo", "save")
+        columns = ("n", "exam", "sent", "to", "vo", "quality", "save")
         self.blocks_tree = ttk.Treeview(left, columns=columns, show="headings",
                                         height=6, selectmode="browse")
         for col, title, width, anchor in (
                 ("n", "Bloco", 45, "center"), ("exam", "Nº", 55, "center"),
                 ("sent", "Metadados", 80, "center"), ("to", "To (s)", 55, "center"),
-                ("vo", "Vo (%)", 55, "center"), ("save", "Salvar como", 110, "center")):
+                ("vo", "Vo (%)", 55, "center"), ("quality", "Qualidade", 75, "center"),
+                ("save", "Salvar como", 110, "center")):
             self.blocks_tree.heading(col, text=title)
             self.blocks_tree.column(col, width=width, anchor=anchor)
         self.blocks_tree.tag_configure("left_out", foreground="#999999")
@@ -543,6 +546,7 @@ class CaptureView(ttk.Frame):
     def _add_block(self, block: PPGBlock):
         self._pending_blocks.append(block)
         self._params[id(block)] = calculate_parameters(block)
+        self._quality[id(block)] = assess_quality(block, self._params[id(block)])
         self._assigned[id(block)] = None
         self._propose()
         self._refresh_block_list(select=len(self._pending_blocks) - 1)
@@ -617,6 +621,7 @@ class CaptureView(ttk.Frame):
                 sent,
                 f"{params.To:.1f}" if params else "-",
                 f"{params.Vo:.1f}" if params else "-",
+                self._quality[id(block)].verdict,
                 LABEL_DESCRIPTIONS[label] if label is not None else NOT_SAVED,
             ))
         if self._pending_blocks:
@@ -632,6 +637,12 @@ class CaptureView(ttk.Frame):
         if left_out:
             hints.append(f"{left_out} bloco(s) fora do exame (em cinza). O aparelho não "
                          "informa o membro: confira pela ordem das medidas (coluna Nº).")
+        to_repeat = [str(i + 1) for i, b in enumerate(self._pending_blocks)
+                     if self._assigned.get(id(b)) is not None
+                     and self._quality[id(b)].verdict == REPEAT]
+        if to_repeat:
+            hints.append("Medida a repetir (bloco " + ", ".join(to_repeat) + "): selecione "
+                         "o bloco para ver o motivo.")
         if any(not _has_hw_metadata(b) for b in self._pending_blocks):
             hints.append("* sem metadados utilizáveis do aparelho.")
         self.blocks_hint.config(text=" ".join(hints))
@@ -652,8 +663,10 @@ class CaptureView(ttk.Frame):
         self.preview.plot_block(block, params)
         detail = (f"To {params.To:.1f} s · Vo {params.Vo:.1f}%" if params
                   else "parâmetros não calculados")
+        quality = self._quality[id(block)]
         self.preview_label.config(
-            text=f"Bloco {idx + 1} ({len(block.samples)} amostras): {detail}")
+            text=f"Bloco {idx + 1} ({len(block.samples)} amostras): {detail}\n"
+                 f"Qualidade: {quality.verdict}. {quality.summary()}")
 
     def _assign_selected(self, label: Optional[int]):
         """File the selected block under a channel, or leave it out of the exam."""
@@ -757,12 +770,14 @@ class CaptureView(ttk.Frame):
         self._pending_blocks = [b for b in self._pending_blocks if b is not block]
         self._assigned.pop(id(block), None)
         self._params.pop(id(block), None)
+        self._quality.pop(id(block), None)
 
     def _clear_blocks(self, log=True):
         self._drain_events()
         self._pending_blocks.clear()
         self._assigned.clear()
         self._params.clear()
+        self._quality.clear()
         self._by_hand = False
         self.receiver.clear()
         self._refresh_block_list()

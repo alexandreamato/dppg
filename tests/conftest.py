@@ -24,10 +24,18 @@ def _collect_tk_leftovers_in_the_main_thread():
     gc.collect()
 
 
-def synthetic_samples(tau_s=8.0, amplitude=150, baseline=2000, recovery=220):
-    """Rest, 15 s of exercise ramp, then an exponential recovery (4 Hz)."""
+def synthetic_samples(tau_s=8.0, amplitude=150, baseline=2000, recovery=220, movements=0):
+    """Rest, 15 s of exercise ramp, then an exponential recovery (4 Hz).
+
+    With `movements`, the ramp carries one dip for each dorsiflexion, as the
+    real curves do; the baseline, the peak and the recovery stay the same.
+    """
     rest = [baseline] * 12
     ramp = [int(baseline + amplitude * i / 60) for i in range(60)]
+    for k in range(movements):
+        at = 4 + k * 7
+        for i in (at, at + 1):
+            ramp[i] -= int(0.15 * amplitude)
     decay = [int(baseline + amplitude * math.exp(-i / (tau_s * 4))) for i in range(recovery)]
     return rest + ramp + decay
 

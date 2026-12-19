@@ -8,6 +8,7 @@ import numpy as np
 
 from ..config import ESTIMATED_SAMPLING_RATE, ADC_TO_PPG_FACTOR, LABEL_DESCRIPTIONS
 from ..models import PPGBlock, PPGParameters
+from ..derived import tourniquet_correction_text
 from ..analysis import (
     calculate_parameters, bilateral_asymmetry, tourniquet_effect, exact_to,
 )
@@ -438,6 +439,9 @@ class AdvancedAnalysisPanel(ttk.LabelFrame):
                 line = (f"  {limb}: To {p_sem.To:.1f}s \u2192 {p_com.To:.1f}s "
                         f"({sign}{to_pct:.1f}%) {interp}\n")
                 right.insert(tk.END, line, tag)
+                share = tourniquet_correction_text(exact_to(p_sem), exact_to(p_com))
+                if share:
+                    right.insert(tk.END, f"      {share}\n", tag)
 
         if not has_content:
             left.insert(tk.END, "Dados insuficientes para análise avançada.\n")
