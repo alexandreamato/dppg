@@ -136,8 +136,8 @@ if sys.platform == 'darwin':
         entitlements_file=ENTITLEMENTS,
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.7.0',
-            'CFBundleVersion': '1.7.0',
+            'CFBundleShortVersionString': '1.7.1',
+            'CFBundleVersion': '1.7.1',
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },

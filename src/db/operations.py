@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from sqlalchemy import func
 
-from .schema import (Patient, Exam, ExamChannel, Settings, DB_PATH, get_engine,
+from .schema import (Patient, Exam, ExamChannel, Settings, default_db_path, get_engine,
                      get_session)
 from ..models import PPGBlock
 from ..analysis import calculate_parameters
@@ -20,8 +20,10 @@ class DatabaseOps:
     """Database operations wrapper."""
 
     def __init__(self, db_path=None):
-        self.path = db_path or DB_PATH
-        self.engine = get_engine(db_path)
+        # Resolved now, not when the module was imported: DPPG_MANAGER_DB set
+        # later (tests, the self-test) must still keep the real database out.
+        self.path = db_path or default_db_path()
+        self.engine = get_engine(self.path)
         self.session = get_session(self.engine)
 
     def close(self):
