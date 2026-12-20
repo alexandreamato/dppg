@@ -35,8 +35,11 @@ METHOD_TEXT = (
     "D-PPG (Digital Photoplethysmography) - Fotopletismografia digital para avaliação "
     "da função da bomba muscular venosa dos membros inferiores. "
     "O paciente realiza 8 movimentos de dorsiflexão dos pés em 16 segundos, "
-    "seguido de período de repouso para avaliação do reenchimento venoso. "
-    "O exame é realizado com e sem garrote (tourniquet) acima do joelho para "
+    "seguido de período de repouso para avaliação do reenchimento venoso."
+)
+# Added only when the exam has a measurement with tourniquet.
+METHOD_TOURNIQUET_TEXT = (
+    " O exame é realizado com e sem garrote (tourniquet) acima do joelho para "
     "diferenciação de insuficiência venosa superficial e profunda."
 )
 

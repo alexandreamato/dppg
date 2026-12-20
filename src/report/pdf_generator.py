@@ -27,7 +27,7 @@ from .templates import (
     CONTENT_WIDTH, PAGE_WIDTH, PAGE_HEIGHT,
     FONT_TITLE, FONT_SUBTITLE, FONT_BODY, FONT_SMALL, FONT_TABLE,
     COLOR_CYAN, COLOR_BLACK, COLOR_GRAY, COLOR_RED,
-    METHOD_TEXT, CHANNEL_GRID, CHANNEL_POINT_INFO,
+    METHOD_TEXT, METHOD_TOURNIQUET_TEXT, CHANNEL_GRID, CHANNEL_POINT_INFO,
 )
 from .chart_renderer import render_ppg_chart, render_diagnostic_chart, render_bilateral_radar
 
@@ -225,7 +225,9 @@ def generate_report_pdf(
     # Left: method text
     c.setFont("Helvetica-Oblique", 6.5)
     c.setFillColorRGB(*COLOR_GRAY)
-    wrapped_method = _wrap_text(METHOD_TEXT, left_w, "Helvetica-Oblique", 6.5, c)
+    method = METHOD_TEXT + (METHOD_TOURNIQUET_TEXT
+                            if any(lb in blocks for lb in (0xE0, 0xE2)) else "")
+    wrapped_method = _wrap_text(method, left_w, "Helvetica-Oblique", 6.5, c)
     text_obj = c.beginText(MARGIN_LEFT, y)
     text_obj.setFont("Helvetica-Oblique", 6.5)
     text_obj.setFillColorRGB(*COLOR_GRAY)

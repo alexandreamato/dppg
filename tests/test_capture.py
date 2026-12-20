@@ -815,3 +815,128 @@ def test_capture_screen_offers_every_kind_of_bridge(screen, monkeypatch):
     again = capture_view.CaptureView(view.master, db)
     assert again.kind_var.get() == capture_view.KIND_RFC2217
     again.destroy()
+
+
+# ------------------------------------------------- second external review
+
+def test_preview_is_titled_by_where_the_block_will_be_saved(screen):
+    view, *_ = screen
+    arrive(view, 226)                       # header byte 0xE2 means nothing about the limb
+    view.blocks_tree.selection_set("0")
+    view._show_selected_block()
+    assert view.preview._title == "MIE s/ Tq"
+    view._assign_selected(None)
+    assert view.preview._title == "fora do exame"
+
+
+def test_the_same_measurement_exported_twice_is_listed_once(screen):
+    view, *_ = screen
+    arrive(view, 13, 12, 11, 10)
+    arrive(view, 13)
+    assert [b.exam_number for b in view._pending_blocks] == [13, 12, 11, 10]
+    assert saved_as(view) == [0xE2, 0xE1, 0xE0, 0xDF]
+
+
+def test_clear_asks_before_discarding_unsaved_blocks(screen):
+    view, _, _, _, _, answers = screen
+    arrive(view, 13, 12)
+    answers["yes"] = False
+    view._clear_clicked()
+    assert len(view._pending_blocks) == 2
+    answers["yes"] = True
+    view._clear_clicked()
+    assert view._pending_blocks == []
+
+
+def test_block_arriving_after_a_correction_by_hand_survives_the_save(screen, monkeypatch):
+    from tkinter import messagebox
+    view, db, patient, saved, shown, _ = screen
+    arrive(view, 10)
+    view.blocks_tree.selection_set("0")
+    view._assign_selected(0xE1)             # from here on nothing is proposed
+    late = block(11, 11)
+
+    def notice(*a, **k):                    # arrives while the "saved" notice is open
+        shown.append(a[1])
+        view._events.put(("block", late))
+    monkeypatch.setattr(messagebox, "showinfo", notice)
+    view._save_exam()
+    assert view._pending_blocks == [late] and saved == []
+    assert len(db.list_exams(patient.id)) == 1
+
+
+def test_filing_is_shown_for_confirmation_when_the_order_cannot_settle_it(screen, monkeypatch):
+    from tkinter import messagebox
+    view, db, patient, saved, _, _ = screen
+    asked = []
+    monkeypatch.setattr(messagebox, "askyesno",
+                        lambda title, text, **k: asked.append((title, text)) or False)
+    arrive(view, 14, 13, 12, 11, 10)        # one more than the sequence: which was repeated?
+    view._save_exam()
+    (title, text), = asked
+    assert title == "Confira a associação" and "mais blocos" in text
+    assert "#10: não salvar" in text and "#14: MID c/ Tq" in text
+    assert db.list_exams(patient.id) == [] and len(view._pending_blocks) == 5
+
+    view._clear_blocks()
+    asked.clear()
+    arrive(view, 13, 12, 11, 10)            # exactly the sequence, numbers in a row
+    monkeypatch.setattr(messagebox, "askyesno",
+                        lambda title, text, **k: asked.append(title) or True)
+    view._save_exam()
+    assert asked == [] and len(db.list_exams(patient.id)) == 1
+
+
+def test_device_heard_before_the_screen_adopted_the_connection_is_not_forgotten(screen):
+    view, *_ = screen
+
+    class Link:
+        connected = True
+        host, port = "127.0.0.1", 1100
+
+        def disconnect(self):
+            self.connected = False
+    link = Link()
+    view._events.put(("alive", link))       # the reader was faster than the worker
+    view._events.put(("connected", link))
+    view._drain_events()
+    assert view.status_label.cget("text") == "Conectado - aparelho detectado"
+
+
+def test_an_error_in_one_event_does_not_stop_the_polling(screen, monkeypatch):
+    view, *_ = screen
+    monkeypatch.setattr(view, "_drain_events", lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        view._poll_events()
+    assert view._poll_job is not None
+
+
+def test_a_call_that_drops_mid_block_does_not_leak_into_the_next_call(screen):
+    import socket
+    from conftest import raw_block
+    from src.gui.capture_view import KIND_LISTEN
+    view, *_ = screen
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    view.kind_var.set(KIND_LISTEN)
+    view.listen_port_var.set(str(port))
+    view._connect()
+    assert wait_for(lambda: (view._drain_events(), view.connection)[1] is not None)
+
+    whole = raw_block(0xE1)
+    first = socket.create_connection(("127.0.0.1", port), timeout=3)
+    first.sendall(whole[:200])              # header and part of the samples, then gone
+    time.sleep(0.2)
+    first.close()
+    assert wait_for(lambda: view.connection.peer is None)
+    second = socket.create_connection(("127.0.0.1", port), timeout=3)
+    second.sendall(whole)
+    assert wait_for(lambda: (view._drain_events(), len(view._pending_blocks))[1] >= 1)
+    second.close()
+    time.sleep(0.2)
+    view._drain_events()
+    (only,) = view._pending_blocks
+    assert only.samples == synthetic_samples()
+    view._disconnect()

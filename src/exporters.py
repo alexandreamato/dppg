@@ -180,7 +180,9 @@ def export_cohort_csv(db, filename: str, include_names: bool = False) -> int:
                 row = {
                     "patient_id": patient.id,
                     "sex": patient.gender or "",
-                    "birth_date": born.isoformat() if born else "",
+                    # The full date identifies; the age at the exam is enough
+                    # for a research table.
+                    "birth_date": born.isoformat() if born and include_names else "",
                     "age_at_exam": age,
                     "exam_id": exam.id,
                     "exam_date": exam.exam_date.isoformat() if exam.exam_date else "",

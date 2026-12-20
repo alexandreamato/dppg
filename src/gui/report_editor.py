@@ -272,7 +272,7 @@ class PrintDialog(tk.Toplevel):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self.title("Imprimir laudo")
+        self.title("Imprimir")
         self.transient(parent.winfo_toplevel())
         self.resizable(False, False)
         self.result = None

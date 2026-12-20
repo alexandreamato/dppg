@@ -59,6 +59,10 @@ def assess_quality(block: PPGBlock, params: Optional[PPGParameters] = None) -> Q
         quality.verdict = REPEAT
         return quality
 
+    if len(samples) - peak_index < 10:
+        remark(REPEAT, "Gravação terminou logo depois do exercício: sem reenchimento "
+                       "para medir.")
+
     # Rest before the exercise: the level every other number is measured from
     start_level = float(samples[:5].mean())
     moved = np.where(np.abs(samples[:peak_index] - start_level) > 0.05 * amplitude)[0]
@@ -137,4 +141,9 @@ def tourniquet_correction_text(to_without: float, to_with: float) -> str:
         return ""
     if share <= 0:
         return "garrote não corrige o déficit"
+    if share >= 100:
+        # 25 s is still Grau I (normal is above 25 s): not "normalized".
+        if to_with > NORMAL_TO_S:
+            return "com garrote o To passa de 25 s (faixa normal)"
+        return "com garrote o To chega ao limite de 25 s"
     return f"garrote corrige {share:.0f}% do déficit"

@@ -72,3 +72,16 @@ def test_share_of_the_deficit_the_tourniquet_corrects():
     assert tourniquet_correction_text(15.0, 20.0) == "garrote corrige 50% do déficit"
     assert tourniquet_correction_text(15.0, 12.0) == "garrote não corrige o déficit"
     assert tourniquet_correction_text(26.0, 30.0) == ""
+
+
+def test_full_correction_is_not_called_normal_at_exactly_the_limit():
+    # 25 s is still Grau I: normal starts above it.
+    assert tourniquet_correction_text(15.0, 25.0) == "com garrote o To chega ao limite de 25 s"
+    assert tourniquet_correction_text(15.0, 30.0) == "com garrote o To passa de 25 s (faixa normal)"
+
+
+def test_good_exercise_without_a_refilling_is_not_a_good_measurement():
+    samples = synthetic_samples(movements=8)[:12 + 60 + 6]   # stopped right after the peak
+    block = PPGBlock(0xDF, samples, 100)
+    quality = assess_quality(block, calculate_parameters(block))
+    assert quality.verdict == REPEAT and "sem reenchimento" in quality.summary()

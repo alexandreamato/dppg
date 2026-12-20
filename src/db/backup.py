@@ -32,20 +32,24 @@ def copy_database(db_path: str, destination: str) -> str:
     partial = destination + ".partial"
     if os.path.exists(partial):
         os.remove(partial)
-    source = sqlite3.connect(f"file:{_uri(db_path)}?mode=ro", uri=True)
     try:
-        target = sqlite3.connect(partial)
+        source = sqlite3.connect(f"file:{_uri(db_path)}?mode=ro", uri=True)
         try:
-            source.backup(target)
-            verdict = target.execute("PRAGMA integrity_check").fetchone()[0]
+            target = sqlite3.connect(partial)
+            try:
+                source.backup(target)
+                verdict = target.execute("PRAGMA integrity_check").fetchone()[0]
+            finally:
+                target.close()
         finally:
-            target.close()
+            source.close()
+        if verdict != "ok":
+            raise RuntimeError(f"a cópia não passou na verificação: {verdict}")
+        os.replace(partial, destination)
     finally:
-        source.close()
-    if verdict != "ok":
-        os.remove(partial)
-        raise RuntimeError(f"a cópia não passou na verificação: {verdict}")
-    os.replace(partial, destination)
+        # An interrupted copy holds patient data: it does not stay behind.
+        if os.path.exists(partial):
+            os.remove(partial)
     return destination
 
 
