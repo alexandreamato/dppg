@@ -294,3 +294,15 @@ def test_patient_list_summary(tmp_path, four_blocks):
     assert db.exam_summary() == {a.id: (2, date(2026, 2, 3))}
     assert b.id not in db.exam_summary()
     db.close()
+
+
+def test_database_path_is_read_when_the_database_is_opened(tmp_path, monkeypatch):
+    # The self-test sets DPPG_MANAGER_DB after the modules are imported; the
+    # real database must stay untouched all the same.
+    target = tmp_path / "later.db"
+    monkeypatch.setenv("DPPG_MANAGER_DB", str(target))
+    db = DatabaseOps()
+    try:
+        assert db.path == str(target) and target.exists()
+    finally:
+        db.close()

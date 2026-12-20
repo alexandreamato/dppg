@@ -12,7 +12,7 @@ from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 Base = declarative_base()
 
-def _default_db_path():
+def default_db_path():
     """Determine DB path: user Documents folder for bundled app, project root for dev.
 
     DPPG_MANAGER_DB overrides both, so tests and experiments never touch the
@@ -32,7 +32,7 @@ def _default_db_path():
                             "dppg_manager.db")
 
 
-DB_PATH = _default_db_path()
+DB_PATH = default_db_path()   # kept for scripts; the application asks again each time
 
 
 class Settings(Base):
@@ -120,7 +120,7 @@ class ExamChannel(Base):
 
 
 def get_engine(db_path=None):
-    path = db_path or DB_PATH
+    path = db_path or default_db_path()
     engine = create_engine(f"sqlite:///{path}", echo=False)
     Base.metadata.create_all(engine)
     return engine
