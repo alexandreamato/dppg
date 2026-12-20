@@ -88,6 +88,13 @@ def run(report_path: str = None) -> int:
                 patient_gender="", patient_id="", exam_date=date(2026, 1, 2),
                 blocks={0xDF: block}, complaints="", diagnosis_text="Autoteste.")
             assert os.path.getsize(pdf) > 10000, "PDF too small"
+            from .report.comparison_pdf import generate_comparison_pdf
+            pdf = os.path.join(folder, "comparison.pdf")
+            generate_comparison_pdf(
+                filepath=pdf, patient_name="Teste, Autoteste",
+                before_date=date(2025, 1, 2), after_date=date(2026, 1, 2),
+                before_blocks={0xDF: block}, after_blocks={0xDF: block})
+            assert os.path.getsize(pdf) > 10000, "comparison PDF too small"
 
     def interface_modules():
         from .gui import app  # noqa: F401  (imports every screen; opens no window)

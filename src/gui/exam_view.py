@@ -11,6 +11,7 @@ from ..analysis import calculate_parameters
 from ..exporters import export_csv, export_json
 from ..report.templates import CHANNEL_POINT_INFO
 from .evolution_view import EvolutionDialog
+from .comparison_view import ComparisonDialog
 from .widgets import PPGCanvas, DiagnosticChart, ParametersTable, AdvancedAnalysisPanel
 
 
@@ -56,6 +57,8 @@ class ExamView(ttk.Frame):
         # Only useful, and only enabled, when there is more than one exam
         self.evolution_btn = ttk.Button(bar, text="Evolução", command=self._show_evolution)
         self.evolution_btn.pack(side=tk.LEFT, padx=3)
+        self.compare_btn = ttk.Button(bar, text="Comparar", command=self._show_comparison)
+        self.compare_btn.pack(side=tk.LEFT, padx=3)
 
         ttk.Button(bar, text="Excluir Exame", command=self._delete_exam).pack(side=tk.RIGHT, padx=3)
         ttk.Button(bar, text="JSON", command=self._export_json).pack(side=tk.RIGHT, padx=3)
@@ -130,7 +133,9 @@ class ExamView(ttk.Frame):
         titles = [f"{self._exam_title(e)} ({len(self._exams) - i}º)"
                   for i, e in enumerate(self._exams)]
         self.exam_combo['values'] = titles
-        self.evolution_btn.config(state=tk.NORMAL if len(self._exams) > 1 else tk.DISABLED)
+        several = tk.NORMAL if len(self._exams) > 1 else tk.DISABLED
+        self.evolution_btn.config(state=several)
+        self.compare_btn.config(state=several)
         for i, e in enumerate(self._exams):
             if e.id == exam.id:
                 self.exam_combo.current(i)
@@ -190,6 +195,10 @@ class ExamView(ttk.Frame):
     def _show_evolution(self):
         if self.patient:
             EvolutionDialog(self, self.db, self.patient)
+
+    def _show_comparison(self):
+        if self.patient and len(self._exams) > 1:
+            ComparisonDialog(self, self.db, self.patient, self.exam)
 
     def _on_exam_selected(self, _event=None):
         idx = self.exam_combo.current()
