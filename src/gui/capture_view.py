@@ -97,6 +97,7 @@ class CaptureView(ttk.Frame):
 
         self._pending_blocks: List[PPGBlock] = []
         self._heard = None          # connection the device has already spoken on
+        self._early_alive = None    # same, heard before the connection was adopted
         self._alive_job = None
         # Channel each pending block will be saved as (None = left out of the
         # exam), and its parameters, both keyed by id(block).
@@ -273,7 +274,7 @@ class CaptureView(ttk.Frame):
                    command=self._save_exam).grid(row=0, column=5, padx=15)
 
         ttk.Button(save_frame, text="Limpar",
-                   command=self._clear_blocks).grid(row=0, column=6)
+                   command=self._clear_clicked).grid(row=0, column=6)
 
     def _log(self, msg, tag="info"):
         ts = datetime.now().strftime("%H:%M:%S")
@@ -386,6 +387,9 @@ class CaptureView(ttk.Frame):
         if announce:
             def on_peer(peer):
                 heard.clear()          # a bridge that calls again is checked again
+                # Each call is a stream of its own: what the last one left
+                # unfinished must not be completed with bytes of the next.
+                self.receiver.flush_buffer()
                 announce(peer)
             connection.on_peer = on_peer
         connection.on_disconnect = lambda: self._events.put(("lost", connection))
@@ -474,8 +478,12 @@ class CaptureView(ttk.Frame):
         self._poll_job = None
         if self._closing:
             return
-        self._drain_events()
-        self._poll_job = self.after(POLL_INTERVAL_MS, self._poll_events)
+        try:
+            self._drain_events()
+        finally:
+            # An error while handling one event must not stop the screen
+            # from hearing the device for the rest of the session.
+            self._poll_job = self.after(POLL_INTERVAL_MS, self._poll_events)
 
     def _drain_events(self):
         while True:
@@ -499,6 +507,10 @@ class CaptureView(ttk.Frame):
                     self._log("Conexão perdida logo após conectar", "error")
                     continue
                 self.connection = payload
+                if self._early_alive is payload:
+                    # the device spoke before the screen had the connection
+                    self._events.put(("alive", payload))
+                self._early_alive = None
                 self._remember_connection(payload)
                 self.connect_btn.config(text="Desconectar", state=tk.NORMAL)
                 if isinstance(payload, TCPListener):
@@ -516,6 +528,8 @@ class CaptureView(ttk.Frame):
                                              foreground="green")
                     self._log("Aparelho detectado. Exporte o exame no aparelho.")
                     self._heard = payload
+                elif self.connection is None:
+                    self._early_alive = payload
             elif kind == "peer":
                 connection, peer = payload
                 if connection is self.connection:
@@ -544,6 +558,12 @@ class CaptureView(ttk.Frame):
                 self._log(payload, "error")
 
     def _add_block(self, block: PPGBlock):
+        if block.exam_number and any(
+                other.exam_number == block.exam_number and other.samples == block.samples
+                for other in self._pending_blocks):
+            self._log(f"Medida #{block.exam_number} recebida de novo, igual à que já "
+                      "está na lista: ignorada.")
+            return
         self._pending_blocks.append(block)
         self._params[id(block)] = calculate_parameters(block)
         self._quality[id(block)] = assess_quality(block, self._params[id(block)])
@@ -660,7 +680,12 @@ class CaptureView(ttk.Frame):
             return
         block = self._pending_blocks[idx]
         params = self._params.get(id(block))
-        self.preview.plot_block(block, params)
+        # The block's own label is only the low byte of the measurement
+        # number: the curve is titled by where it will be saved.
+        label = self._assigned.get(id(block))
+        self.preview.plot_block(
+            block, params,
+            title=LABEL_DESCRIPTIONS[label] if label is not None else "fora do exame")
         detail = (f"To {params.To:.1f} s · Vo {params.Vo:.1f}%" if params
                   else "parâmetros não calculados")
         quality = self._quality[id(block)]
@@ -714,6 +739,11 @@ class CaptureView(ttk.Frame):
                 "o canal em \"Salvar o bloco selecionado como\".", parent=self)
             return
         blocks = [b.with_label(self._assigned[id(b)]) for b in chosen]
+        if not self._confirm_proposal(chosen):
+            return
+        # Kept alive until the end: what is not in here arrived afterwards.
+        present = list(self._pending_blocks)
+        known = {id(b) for b in present}
 
         without_hw = [b.label_desc for b in blocks if not _has_hw_metadata(b)]
         if without_hw and not messagebox.askyesno(
@@ -740,8 +770,7 @@ class CaptureView(ttk.Frame):
         self._drain_events()            # blocks that arrived while saving
         self._refresh_block_list()
 
-        new_arrivals = [b for b in self._pending_blocks
-                        if self._assigned.get(id(b)) is not None]
+        new_arrivals = [b for b in self._pending_blocks if id(b) not in known]
         if new_arrivals:
             messagebox.showinfo(
                 "Salvo",
@@ -758,13 +787,53 @@ class CaptureView(ttk.Frame):
         if not left_out:
             messagebox.showinfo("Salvo", f"Exame salvo com {len(blocks)} canais.", parent=self)
         self._drain_events()
-        if any(self._assigned.get(id(b)) is not None for b in self._pending_blocks):
-            self._refresh_block_list()  # chegou um bloco com o aviso aberto
+        if any(id(b) not in known for b in self._pending_blocks):
+            # A block arrived with the notice open: only the ones the user
+            # agreed to discard go away.
+            for b in present:
+                self._forget(b)
+            self._refresh_block_list()
             return
-        self._clear_blocks(log=False)
+        self._clear_blocks(log=False, drain=False)
 
         if self.on_exam_saved:
             self.on_exam_saved(exam)
+
+    def _confirm_proposal(self, chosen: List[PPGBlock]) -> bool:
+        """Show the proposed filing when the order of the measurements cannot settle it.
+
+        The device says nothing about the limb. With exactly the measurements
+        of the sequence, in a row, the order is enough; otherwise (one more,
+        one less, a gap in the numbers) the proposal may be wrong and is shown
+        before anything is saved. Not asked after a correction by hand: the
+        filing has been looked at.
+        """
+        if self._by_hand:
+            return True
+        expected = len(self._sequence()[1])
+        numbers = sorted(b.exam_number for b in chosen if b.exam_number)
+        reasons = []
+        if len(self._pending_blocks) > expected:
+            reasons.append("há mais blocos recebidos do que medidas na sequência")
+        if len(chosen) < expected:
+            reasons.append(f"a sequência tem {expected} medidas e só {len(chosen)} "
+                           "será(ão) salva(s)")
+        if len(numbers) != len(chosen) or any(b - a != 1 for a, b in zip(numbers, numbers[1:])):
+            reasons.append("a numeração das medidas não é seguida")
+        if not reasons:
+            return True
+        lines = []
+        for b in sorted(self._pending_blocks, key=lambda b: b.exam_number or 0):
+            label = self._assigned.get(id(b))
+            number = f"#{b.exam_number}" if b.exam_number else "sem número"
+            lines.append(f"  {number}: "
+                         f"{LABEL_DESCRIPTIONS[label] if label is not None else NOT_SAVED}")
+        return messagebox.askyesno(
+            "Confira a associação",
+            "O aparelho não informa o membro nem o garrote: a associação abaixo é uma "
+            "proposta pela ordem das medidas, e aqui " + "; ".join(reasons) + ".\n\n"
+            + "\n".join(lines) + "\n\nEstá certa? (Não: volta para corrigir na lista.)",
+            parent=self)
 
     def _forget(self, block: PPGBlock):
         self._pending_blocks = [b for b in self._pending_blocks if b is not block]
@@ -772,8 +841,18 @@ class CaptureView(ttk.Frame):
         self._params.pop(id(block), None)
         self._quality.pop(id(block), None)
 
-    def _clear_blocks(self, log=True):
+    def _clear_clicked(self):
         self._drain_events()
+        if self._pending_blocks and not messagebox.askyesno(
+                "Limpar blocos",
+                f"Descartar {len(self._pending_blocks)} bloco(s) recebido(s) e não "
+                "salvo(s)?", default="no", icon="warning", parent=self):
+            return
+        self._clear_blocks()
+
+    def _clear_blocks(self, log=True, drain=True):
+        if drain:
+            self._drain_events()
         self._pending_blocks.clear()
         self._assigned.clear()
         self._params.clear()

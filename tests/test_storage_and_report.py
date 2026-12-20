@@ -268,6 +268,7 @@ def test_cohort_table_has_one_row_per_curve_and_no_names_by_default(tmp_path, fo
     assert row["hardware_assisted"] == ("yes" if p.hardware_assisted else "no")
     assert rows[-1]["age_at_exam"] == "" and rows[-1]["sex"] == ""
 
+    assert {r["birth_date"] for r in rows} == {""}            # the age is enough
     export_cohort_csv(db, str(out), include_names=True)
     assert "Sobrenome" in out.read_text(encoding="utf-8-sig")
     db.close()
@@ -306,3 +307,43 @@ def test_database_path_is_read_when_the_database_is_opened(tmp_path, monkeypatch
         assert db.path == str(target) and target.exists()
     finally:
         db.close()
+
+
+def test_self_test_report_never_replaces_a_file_that_is_not_a_report(tmp_path):
+    tk = pytest.importorskip("tkinter")
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("Tk cannot start here")
+    from src import selftest
+    precious = tmp_path / "dppg_manager.db"
+    precious.write_bytes(b"SQLite format 3\x00 patients")
+    assert selftest.run(str(precious)) == 0
+    assert precious.read_bytes() == b"SQLite format 3\x00 patients"
+
+    old_report = tmp_path / "report.txt"
+    old_report.write_text("self-test started\nok    something\n")
+    assert selftest.run(str(old_report)) == 0
+    text = old_report.read_text()
+    assert text.startswith("self-test started") and "something" not in text
+
+
+def test_interrupted_copy_leaves_nothing_behind(tmp_path, monkeypatch):
+    import sqlite3
+    from src.db import backup
+    db = DatabaseOps(str(tmp_path / "t.db"))
+    db.add_patient("Teste", "Paciente")
+    db.close()
+    destination = tmp_path / "copy.db"
+    monkeypatch.setattr(backup.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(OSError):
+        backup.copy_database(str(tmp_path / "t.db"), str(destination))
+    assert [p.name for p in tmp_path.iterdir()] == ["t.db"]
+
+
+def test_report_method_text_mentions_the_tourniquet_only_when_it_was_used(tmp_path, four_blocks):
+    make_pdf(tmp_path / "all.pdf", four_blocks)
+    make_pdf(tmp_path / "plain.pdf", {lb: b for lb, b in four_blocks.items()
+                                      if lb in (0xDF, 0xE1)})
+    assert "com e sem garrote" in " ".join(pdf_text(tmp_path / "all.pdf")[0].split())
+    assert "com e sem garrote" not in " ".join(pdf_text(tmp_path / "plain.pdf")[0].split())

@@ -39,6 +39,13 @@ class DPPGManagerApp:
         # a button handler would vanish and the button would just "do nothing".
         self.root.report_callback_exception = self._report_error
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        if sys.platform == "darwin":
+            # Cmd+Q and the Quit menu do not go through WM_DELETE_WINDOW:
+            # without this they would discard unsaved blocks without asking.
+            try:
+                self.root.createcommand("::tk::mac::Quit", self._on_close)
+            except tk.TclError:
+                pass
 
         self.db = DatabaseOps()
         self._backup_error = None
@@ -148,7 +155,9 @@ class DPPGManagerApp:
             "Exportar todos os exames",
             "A tabela terá uma linha por curva, com os parâmetros calculados por esta "
             "versão.\n\nIncluir nome e documento dos pacientes?\n\n"
-            "Para tabelas de pesquisa, responda Não: os pacientes saem só com o número.",
+            "Para tabelas de pesquisa, responda Não: saem sem nome, documento nem data "
+            "de nascimento (fica a idade no exame), mas ainda com sexo e data do exame. "
+            "É dado pseudonimizado, não anônimo.",
             default="no", parent=self.root)
         if names is None:
             return

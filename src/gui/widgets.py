@@ -26,6 +26,7 @@ class PPGCanvas(tk.Canvas):
         super().__init__(parent, **kwargs)
         self._block: Optional[PPGBlock] = None
         self._params: Optional[PPGParameters] = None
+        self._title: Optional[str] = None
         self._last_size = (0, 0)
         self.bind('<Configure>', self._on_configure)
 
@@ -36,14 +37,19 @@ class PPGCanvas(tk.Canvas):
             self._last_size = new_size
             self._render()
 
-    def plot_block(self, block: PPGBlock, params: Optional[PPGParameters] = None):
+    def plot_block(self, block: PPGBlock, params: Optional[PPGParameters] = None,
+                   title: Optional[str] = None):
         """Set block data and render (or defer if canvas not sized yet).
+
+        `title` replaces the block's own description: on the capture screen
+        the block has not been filed under a limb yet.
 
         The parameters are computed once here, not on every redraw: the
         analysis includes a curve fit, and a window resize redraws many times.
         """
         self._block = block
         self._params = params if params is not None else calculate_parameters(block)
+        self._title = title
         self._render()
 
     def clear(self):
@@ -158,7 +164,7 @@ class PPGCanvas(tk.Canvas):
                              text=info, font=('Helvetica', 9), fill='#555555')
 
         # Label
-        desc = block.label_desc
+        desc = self._title if self._title is not None else block.label_desc
         exam_str = f"  #{block.exam_number}" if block.exam_number else ""
         self.create_text(margin_left + 5, margin_top + 2, anchor='nw',
                          text=f"{desc}{exam_str}",

@@ -9,7 +9,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.utils import ImageReader
 
 from ..analysis import calculate_parameters
-from ..comparison import CHANNELS, RULE_NOTE, compare, summary_lines
+from ..comparison import CHANNELS, MODE_NOTE, RULE_NOTE, compare, summary_lines
 from ..models import PPGBlock
 from .chart_renderer import render_comparison_chart
 from .pdf_generator import _draw_page_furniture, _wrap_text
@@ -38,6 +38,8 @@ def generate_comparison_pdf(
     doctor_name: str = "",
     doctor_crm: str = "",
     report_title: str = "D-PPG",
+    before_label: Optional[str] = None,
+    after_label: Optional[str] = None,
 ):
     """Write the comparison of two exams (curves overlaid, table and summary)."""
     c = Canvas(filepath, pagesize=A4)
@@ -46,8 +48,11 @@ def generate_comparison_pdf(
     y = h - MARGIN_TOP
     _draw_page_furniture(c)
 
-    before_txt = before_date.strftime("%d/%m/%Y")
-    after_txt = after_date.strftime("%d/%m/%Y")
+    # Two exams on the same day need more than the date to be told apart.
+    before_txt = before_label or before_date.strftime("%d/%m/%Y")
+    after_txt = after_label or after_date.strftime("%d/%m/%Y")
+    if before_txt == after_txt:
+        before_txt, after_txt = before_txt + " (anterior)", after_txt + " (posterior)"
 
     c.setFont("Helvetica-Bold", FONT_TITLE)
     c.setFillColorRGB(*COLOR_CYAN)
@@ -100,7 +105,7 @@ def generate_comparison_pdf(
                      if (p := calculate_parameters(b))}
     params_after = {lb: p for lb, b in after_blocks.items()
                     if (p := calculate_parameters(b))}
-    changes = compare(params_before, params_after)
+    changes = compare(params_before, params_after, before_blocks, after_blocks)
 
     headers = ["Medida", "To antes", "To depois", "Var. do To", "Vo antes", "Vo depois",
                "Classificação", "Variação"]
@@ -150,7 +155,8 @@ def generate_comparison_pdf(
     c.drawString(MARGIN_LEFT, y, "Resumo")
     y -= 11
     if not lines:
-        lines = ["Nenhuma medida foi feita no mesmo membro e na mesma condição nos dois exames."]
+        lines = ["Nenhuma medida do mesmo membro e da mesma condição pôde ser comparada "
+                 "entre os dois exames."]
     c.setFont("Helvetica", FONT_BODY)
     for sentence in lines:
         for line in _wrap_text(sentence, CONTENT_WIDTH, "Helvetica", FONT_BODY, c):
@@ -159,8 +165,10 @@ def generate_comparison_pdf(
     y -= 6
     c.setFont("Helvetica-Oblique", FONT_SMALL)
     c.setFillColorRGB(*COLOR_GRAY)
-    for line in _wrap_text(RULE_NOTE, CONTENT_WIDTH, "Helvetica-Oblique", FONT_SMALL, c):
-        c.drawString(MARGIN_LEFT, y, line)
-        y -= 9
+    notes = [RULE_NOTE] + ([MODE_NOTE] if any(ch.software_mode for ch in changes) else [])
+    for note in notes:
+        for line in _wrap_text(note, CONTENT_WIDTH, "Helvetica-Oblique", FONT_SMALL, c):
+            c.drawString(MARGIN_LEFT, y, line)
+            y -= 9
 
     c.save()

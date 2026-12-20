@@ -8,7 +8,7 @@ from typing import Dict, List, Optional
 import numpy as np
 
 from ..analysis import calculate_parameters
-from ..comparison import CHANNELS, RULE_NOTE, compare
+from ..comparison import CHANNELS, MODE_NOTE, RULE_NOTE, compare
 from ..config import ADC_TO_PPG_FACTOR, ESTIMATED_SAMPLING_RATE, RESEARCH_NOTICE_SHORT
 from ..db.operations import DatabaseOps
 from ..db.schema import Exam, Patient
@@ -132,8 +132,9 @@ class ComparisonDialog(tk.Toplevel):
         # Fixed-height parts first, from the bottom: the curves take the rest.
         ttk.Label(frame, text=RESEARCH_NOTICE_SHORT, foreground="#cc0000",
                   font=("Helvetica", 10, "bold")).pack(side=tk.BOTTOM, pady=(4, 0))
-        ttk.Label(frame, text=RULE_NOTE, foreground="gray", wraplength=960,
-                  justify="left").pack(side=tk.BOTTOM, anchor="w", pady=(6, 0))
+        self.note_label = ttk.Label(frame, text=RULE_NOTE, foreground="gray",
+                                    wraplength=960, justify="left")
+        self.note_label.pack(side=tk.BOTTOM, anchor="w", pady=(6, 0))
         columns = ["site", "to_before", "to_after", "delta", "vo_before", "vo_after",
                    "grade", "verdict"]
         heads = ["Medida", "To antes", "To depois", "Variação do To", "Vo antes", "Vo depois",
@@ -173,6 +174,12 @@ class ComparisonDialog(tk.Toplevel):
         self.after_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh())
         self.bind("<Escape>", lambda e: self.destroy())
         self.refresh()
+        # Modal: an exam deleted on the screen behind would leave this one
+        # holding a record that no longer exists.
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass                     # window not on screen yet (tests)
 
     # -- data ---------------------------------------------------------------
 
@@ -192,15 +199,36 @@ class ComparisonDialog(tk.Toplevel):
     def after_exam(self) -> Exam:
         return self._exams[self.after_combo.current()]
 
+    def _titles(self):
+        """Date of each side; with the position when both are on the same day."""
+        before, after = self.before_exam, self.after_exam
+        if before.exam_date != after.exam_date:
+            return None, None
+        return self.before_combo.get(), self.after_combo.get()
+
     def refresh(self):
+        # "Before" is always the earlier exam: the other way round, an
+        # improvement would be reported as a worsening.
+        if self.before_combo.current() > self.after_combo.current():
+            before, after = self.after_combo.current(), self.before_combo.current()
+            self.before_combo.current(before)
+            self.after_combo.current(after)
+        self.tree.delete(*self.tree.get_children())
+        if self.before_exam.id == self.after_exam.id:
+            for canvas in self.canvases.values():
+                canvas.plot(None, None, None, None)
+            self.changes = []
+            self.note_label.config(text="Escolha dois exames diferentes em Antes e Depois.")
+            return
         before_blocks, before_params = self._load(self.before_exam)
         after_blocks, after_params = self._load(self.after_exam)
         for lb, canvas in self.canvases.items():
             canvas.plot(before_blocks.get(lb), before_params.get(lb),
                         after_blocks.get(lb), after_params.get(lb))
 
-        self.changes = compare(before_params, after_params)
-        self.tree.delete(*self.tree.get_children())
+        self.changes = compare(before_params, after_params, before_blocks, after_blocks)
+        software = any(ch.software_mode for ch in self.changes)
+        self.note_label.config(text=RULE_NOTE + ("\n" + MODE_NOTE if software else ""))
 
         def value(p, attr, unit):
             return "—" if p is None else f"{getattr(p, attr):.1f}{unit}"
@@ -236,6 +264,8 @@ class ComparisonDialog(tk.Toplevel):
             doctor_name=settings.get("doctor_name", ""),
             doctor_crm=settings.get("doctor_crm", ""),
             report_title=settings.get("report_title", "D-PPG"),
+            before_label=self._titles()[0],
+            after_label=self._titles()[1],
         )
 
     def _same_exam(self) -> bool:
@@ -252,8 +282,10 @@ class ComparisonDialog(tk.Toplevel):
         filepath = filedialog.asksaveasfilename(
             defaultextension=".pdf", filetypes=[("PDF", "*.pdf")], parent=self,
             initialfile=(f"comparacao_{safe_name or 'paciente'}_"
-                         f"{self.before_exam.exam_date.strftime('%Y%m%d')}_"
-                         f"{self.after_exam.exam_date.strftime('%Y%m%d')}.pdf"))
+                         f"{self.before_exam.exam_date.strftime('%Y%m%d')}"
+                         f"-{self.before_combo.current() + 1}_"
+                         f"{self.after_exam.exam_date.strftime('%Y%m%d')}"
+                         f"-{self.after_combo.current() + 1}.pdf"))
         if not filepath:
             return
         try:

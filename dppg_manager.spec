@@ -15,6 +15,11 @@ ENTITLEMENTS = 'packaging/entitlements.plist' if CODESIGN_IDENTITY else None
 
 STRIP = sys.platform != 'win32'
 
+# One source for the version: the bundle must never disagree with the code.
+import re
+with open(os.path.join('src', '__init__.py'), encoding='utf-8') as _f:
+    APP_VERSION = re.search(r'__version__ = "([^"]+)"', _f.read()).group(1)
+
 # Aggressive exclusions — Anaconda bundles too much
 EXCLUDES = [
     # ML/AI
@@ -136,8 +141,8 @@ if sys.platform == 'darwin':
         entitlements_file=ENTITLEMENTS,
         info_plist={
             'CFBundleDisplayName': 'DPPG Manager',
-            'CFBundleShortVersionString': '1.7.1',
-            'CFBundleVersion': '1.7.1',
+            'CFBundleShortVersionString': APP_VERSION,
+            'CFBundleVersion': APP_VERSION,
             'NSHighResolutionCapable': True,
             'NSHumanReadableCopyright': 'Dr. Alexandre Amato - Instituto Amato',
         },

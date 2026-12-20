@@ -33,11 +33,14 @@ The Elcat Vasoquant 1000 is a digital photoplethysmography (D-PPG) device used f
 
 ### Capturing an Exam
 
-Every curve exported by the device appears as a row, already filed under the channel
-(limb, with or without tourniquet) the device sent. Selecting a row shows its curve.
-When a measurement was repeated, the newest one takes the channel and the earlier one
-is left out; one click files any block under another channel or leaves it out of the
-exam. The converter address that worked is remembered for the next session.
+Every curve exported by the device appears as a row. The device does not say which limb
+a curve belongs to, nor whether a tourniquet was on: the program **proposes** the channel
+from the usual order of the measurements (chosen on the capture screen), giving the
+sequence to the newest measurements and leaving older ones out. Selecting a row shows
+its curve; one click files any block under another channel or leaves it out of the exam.
+When the order alone cannot settle the filing (one measurement more or less than the
+sequence, a gap in the numbers), the proposal is shown for confirmation before saving.
+The converter address that worked is remembered for the next session.
 
 The report can be saved as PDF or sent straight to a printer.
 
@@ -69,8 +72,8 @@ The report can be saved as PDF or sent straight to a printer.
 | Grade | To | Interpretation |
 |-------|:--:|----------------|
 | Normal | > 25 s | Normal venous function |
-| Grade I | 20-25 s | Mild insufficiency |
-| Grade II | 10-20 s | Moderate insufficiency |
+| Grade I | > 20 s up to 25 s | Mild insufficiency |
+| Grade II | > 10 s up to 20 s | Moderate insufficiency |
 | Grade III | <= 10 s | Severe insufficiency |
 
 ## Screenshots
@@ -107,6 +110,8 @@ python3 dppg_manager.py
 - matplotlib >= 3.5
 - reportlab >= 4.0
 - sqlalchemy >= 2.0
+- pyserial >= 3.5 (serial cable and RFC 2217 connections)
+- pillow >= 9.0
 - Pillow
 - tkinter (included with Python)
 

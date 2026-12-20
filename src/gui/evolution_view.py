@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import List
 
-from ..analysis import calculate_parameters
+from ..analysis import calculate_parameters, exact_to
 from ..db.operations import DatabaseOps
 from ..db.schema import Patient
 from ..diagnosis.classifier import classify_channel
@@ -35,7 +35,7 @@ def _cell(p) -> str:
 def _change(first, last) -> str:
     if first is None or last is None:
         return "—"
-    delta = last.To - first.To
+    delta = exact_to(last) - exact_to(first)
     if abs(delta) < 0.05:
         return "To igual"
     return f"To {delta:+.1f} s"

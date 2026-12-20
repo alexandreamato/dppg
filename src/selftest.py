@@ -27,7 +27,18 @@ def run(report_path: str = None) -> int:
     failures = []
     lines = []
     if report_path and os.path.exists(report_path):
-        os.remove(report_path)
+        # Only a previous report is replaced: a mistyped argument must not
+        # cost the user a file (the database, for one).
+        try:
+            with open(report_path, "rb") as f:
+                head = f.read(17)
+            previous = head in (b"", b"self-test started")
+        except OSError:
+            previous = False
+        if previous:
+            os.remove(report_path)
+        else:
+            report_path = None
 
     def say(line):
         lines.append(line)

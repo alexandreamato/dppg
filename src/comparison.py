@@ -25,6 +25,10 @@ VERDICT_LABEL = {
     "sem_alteracao": "sem variação relevante",
 }
 
+MODE_NOTE = ("* Em pelo menos um dos exames a medida foi analisada sem os metadados do "
+             "aparelho (modo somente software, menor concordância com o laudo do aparelho): "
+             "a diferença pode vir do método, e não do paciente.")
+
 RULE_NOTE = ("Variação relevante: mais de 3 s e mais de 15% do To anterior, a mesma regra "
              "usada para o garrote. Não há validação desse limite para seguimento.")
 
@@ -36,6 +40,16 @@ class ChannelChange:
     title: str
     before: Optional[PPGParameters]
     after: Optional[PPGParameters]
+    # Whether a curve was recorded at all: a curve that could not be analysed
+    # is not the same as a measurement that was not made.
+    before_recorded: bool = False
+    after_recorded: bool = False
+
+    @property
+    def software_mode(self) -> bool:
+        """True when either side was analysed without the device's metadata."""
+        return any(p is not None and not p.hardware_assisted
+                   for p in (self.before, self.after))
 
     @property
     def comparable(self) -> bool:
@@ -77,17 +91,28 @@ class ChannelChange:
     @property
     def verdict_text(self) -> str:
         verdict = self.verdict
-        if verdict is None:
-            if self.before is None and self.after is None:
-                return "—"
-            return "só no exame " + ("anterior" if self.after is None else "posterior")
-        return VERDICT_LABEL[verdict]
+        if verdict is not None:
+            return VERDICT_LABEL[verdict] + (" *" if self.software_mode else "")
+        if not self.before_recorded and not self.after_recorded:
+            return "-"
+        if self.before_recorded and self.after_recorded:
+            which = [name for name, p in (("anterior", self.before), ("posterior", self.after))
+                     if p is None]
+            return "curva sem análise no " + " e no ".join(which)
+        return "só no exame " + ("anterior" if self.before_recorded else "posterior")
 
 
-def compare(before: Dict[int, PPGParameters],
-            after: Dict[int, PPGParameters]) -> List[ChannelChange]:
-    """The four sites in report order, whether measured in both exams or not."""
-    return [ChannelChange(lb, title, before.get(lb), after.get(lb))
+def compare(before: Dict[int, PPGParameters], after: Dict[int, PPGParameters],
+            before_recorded=None, after_recorded=None) -> List[ChannelChange]:
+    """The four sites in report order, whether measured in both exams or not.
+
+    `before_recorded` and `after_recorded` are the channels that have a curve,
+    analysed or not; without them, the channels with parameters.
+    """
+    before_recorded = before if before_recorded is None else before_recorded
+    after_recorded = after if after_recorded is None else after_recorded
+    return [ChannelChange(lb, title, before.get(lb), after.get(lb),
+                          lb in before_recorded, lb in after_recorded)
             for lb, title in CHANNELS]
 
 

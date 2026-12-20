@@ -112,4 +112,10 @@ jobs:
           else
             TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
           fi
-          gh release upload "$TAG" "DPPG-Manager-macOS.zip" --clobber
+          # The signed and notarized zip is uploaded by scripts/sign_macos.sh
+          # under the same name: a rerun must not put the unsigned one over it.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "DPPG-Manager-macOS.zip"; then
+            echo "::notice::macOS zip already in $TAG; left as it is"
+          else
+            gh release upload "$TAG" "DPPG-Manager-macOS.zip"
+          fi

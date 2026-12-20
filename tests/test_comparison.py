@@ -127,3 +127,57 @@ def test_comparison_dialog_starts_on_the_exam_on_screen_and_the_one_before(
     dialog.destroy()
     root.destroy()
     db.close()
+
+
+def test_curve_without_analysis_is_not_reported_as_a_missing_measurement():
+    good = calculate_parameters(block(0xDF))
+    change = compare({}, {0xDF: good}, before_recorded={0xDF}, after_recorded={0xDF})[0]
+    assert change.verdict is None
+    assert change.verdict_text == "curva sem análise no anterior"
+    assert compare({}, {0xDF: good})[0].verdict_text == "só no exame posterior"
+
+
+def test_change_between_analysis_modes_is_marked():
+    hardware = calculate_parameters(block(0xDF, 48, tau_s=3))
+    software_block = PPGBlock(0xDF, synthetic_samples(movements=8), 100)   # no metadata
+    software = calculate_parameters(software_block)
+    assert hardware.hardware_assisted and not software.hardware_assisted
+    change = compare({0xDF: hardware}, {0xDF: software})[0]
+    assert change.software_mode and change.verdict_text.endswith(" *")
+    assert not compare({0xDF: hardware}, {0xDF: hardware})[0].software_mode
+
+
+def test_dialog_keeps_the_earlier_exam_as_before_and_refuses_the_same_exam(tmp_path):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    from src.gui import comparison_view
+    db = DatabaseOps(str(tmp_path / "t.db"))
+    patient = db.add_patient("Teste", "Paciente")
+    db.save_exam_with_blocks(patient.id, [block(0xDF, 48, tau_s=3)], date(2026, 6, 1))
+    last = db.save_exam_with_blocks(patient.id, [block(0xDF)], date(2026, 6, 1))   # same day
+    dialog = comparison_view.ComparisonDialog(root, db, patient, last)
+
+    dialog.before_combo.current(1)          # chosen the wrong way round
+    dialog.after_combo.current(0)
+    dialog.refresh()
+    assert (dialog.before_combo.current(), dialog.after_combo.current()) == (0, 1)
+    assert dialog.tree.item(dialog.tree.get_children()[0], "values")[7] == "To maior (melhora)"
+    assert dialog._titles() == ("01/06/2026 (1º)", "01/06/2026 (2º)")
+
+    path = tmp_path / "same_day.pdf"
+    dialog._write_pdf(str(path))
+    pypdf = pytest.importorskip("pypdf")
+    text = pypdf.PdfReader(str(path)).pages[0].extract_text()
+    assert "01/06/2026 (1º)" in text and "01/06/2026 (2º)" in text
+
+    dialog.after_combo.current(0)
+    dialog.refresh()
+    assert dialog.tree.get_children() == () and dialog.changes == []
+    assert "dois exames diferentes" in dialog.note_label.cget("text")
+    dialog.destroy()
+    root.destroy()
+    db.close()
