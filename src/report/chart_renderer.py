@@ -264,3 +264,55 @@ def _empty_chart(w, h, dpi):
     plt.close(fig)
     buf.seek(0)
     return buf.read()
+
+
+def render_comparison_chart(before: Optional[PPGBlock], after: Optional[PPGBlock],
+                            title: str, before_label: str = "antes",
+                            after_label: str = "depois",
+                            width_inches=3.3, height_inches=1.9, dpi=150) -> bytes:
+    """Two curves of the same site, aligned at the peak, as PNG bytes.
+
+    The earlier exam is drawn in gray, dashed; the later one in red.
+    """
+    fig, ax = plt.subplots(figsize=(width_inches, height_inches), dpi=dpi)
+    low, high = -2.0, 8.0
+    drawn = False
+    for block, label, style in ((before, before_label, dict(color='#777777', linestyle='--')),
+                                (after, after_label, dict(color='red', linestyle='-'))):
+        if block is None or len(block.samples) < 10:
+            continue
+        params = calculate_parameters(block)
+        samples = np.array(block.samples, dtype=float)
+        baseline = params.baseline_value if params else float(np.mean(samples[:5]))
+        ppg = (samples - baseline) / ADC_TO_PPG_FACTOR
+        peak_idx = params.peak_index if params else int(np.argmax(samples))
+        time_axis = (np.arange(len(samples)) - peak_idx) / ESTIMATED_SAMPLING_RATE
+        ax.plot(time_axis, ppg, linewidth=1.0, label=label, **style)
+        if params:
+            end_idx = min(max(params.To_end_index, 0), len(samples) - 1)
+            ax.plot(time_axis[end_idx], ppg[end_idx], 'x', color=style['color'],
+                    markersize=7, markeredgewidth=1.8)
+        low, high = min(low, np.min(ppg) - 0.5), max(high, np.max(ppg) + 0.5)
+        drawn = True
+
+    ax.set_ylim(low, high)
+    ax.text(0.02, 0.95, title, transform=ax.transAxes, fontsize=8, color='darkcyan',
+            verticalalignment='top', fontweight='bold',
+            bbox=dict(boxstyle='round,pad=0.2', facecolor='lightyellow', alpha=0.8))
+    if drawn:
+        ax.legend(loc='upper right', fontsize=6, frameon=False)
+    else:
+        ax.text(0.5, 0.5, "sem medida", transform=ax.transAxes, ha='center',
+                va='center', fontsize=8, color='gray')
+    ax.set_xlabel("s", fontsize=7)
+    ax.set_ylabel("%PPG", fontsize=7)
+    ax.tick_params(labelsize=6)
+    ax.grid(True, alpha=0.3)
+    ax.axhline(y=0, color='gray', linewidth=0.5, linestyle='--')
+
+    fig.tight_layout(pad=0.3)
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=dpi)
+    plt.close(fig)
+    buf.seek(0)
+    return buf.read()

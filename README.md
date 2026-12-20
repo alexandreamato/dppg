@@ -27,6 +27,7 @@ The Elcat Vasoquant 1000 is a digital photoplethysmography (D-PPG) device used f
 - **3 novel analyses** — exponential time constant (tau), bilateral asymmetry index, quantified tourniquet effect
 - **Patient management** — SQLite database with exam history
 - **PDF reports** — research reports with waveforms, parameter tables and radar charts
+- **Exam comparison** — two exams of the same patient side by side (curves overlaid, change in To and Vo, grade before and after), on screen, as PDF or printed
 - **Research-use notice** — shown in the app window, in the About dialog and on every PDF report
 - **Standalone executable** — ~88 MB, no Python required
 
@@ -232,6 +233,14 @@ Expresses tourniquet response as percentage change:
 A change counts as significant only when the absolute To difference exceeds 3 s **and** the
 relative change exceeds 15%. The same rule drives the diagnosis text, the on-screen panel
 and the PDF.
+
+### Comparison of Two Exams
+
+The **Comparar** button on the exam screen overlays the curves of two exams of the same
+patient, aligned at the peak, and lists the change in To and Vo and the grade before and
+after for each limb and condition. A change in To is called relevant by the same rule as the
+tourniquet (more than 3 s and more than 15%). This limit has **not** been validated for
+follow-up: the day-to-day repeatability of the measurement was not studied.
 
 ## Project Structure
 

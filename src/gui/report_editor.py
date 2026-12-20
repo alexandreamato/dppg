@@ -217,42 +217,54 @@ class ReportEditorView(ttk.Frame):
         if not self._save_texts(confirm=False):
             return
 
-        printer, copies = None, 1
-        if printing.can_choose_printer():
-            choice = PrintDialog.ask(self)
-            if choice is None:
-                return
-            printer, copies = choice
-        elif not messagebox.askokcancel(
-                "Imprimir laudo", "Enviar o laudo para a impressora padrão?", parent=self):
-            return
-
-        # The report holds patient data: it goes to a private temporary folder
-        # and is removed as soon as the print system has taken its copy.
-        folder = tempfile.mkdtemp(prefix="dppg-laudo-")
-        path = os.path.join(folder, "laudo.pdf")
-        keep = sys.platform == "win32"   # o Windows lê o arquivo depois, sozinho
-        try:
-            self._write_pdf(path)
-            printing.print_pdf(path, printer, copies)
-        except Exception as e:
-            keep = False
-            messagebox.showerror("Erro", f"O laudo não foi impresso:\n{e}", parent=self)
-            return
-        finally:
-            if keep:
-                atexit.register(shutil.rmtree, folder, True)
-            else:
-                shutil.rmtree(folder, ignore_errors=True)
-        where = f" em {printer}" if printer else ""
-        messagebox.showinfo("Imprimir laudo", f"Laudo enviado para impressão{where}.",
-                            parent=self)
+        print_document(self, self._write_pdf)
 
     def _go_back(self):
         if not self.confirm_leave():
             return
         if self.on_back:
             self.on_back()
+
+
+def print_document(parent, write_pdf: Callable[[str], None], noun: str = "laudo",
+                   title: str = "Imprimir laudo") -> bool:
+    """Ask for the printer, write the PDF to a private folder and queue it.
+
+    `write_pdf(path)` writes the document. Returns True when it was sent.
+    """
+    article = "a" if noun.endswith("a") or noun.endswith("ão") else "o"
+    printer, copies = None, 1
+    if printing.can_choose_printer():
+        choice = PrintDialog.ask(parent)
+        if choice is None:
+            return False
+        printer, copies = choice
+    elif not messagebox.askokcancel(
+            title, f"Enviar {article} {noun} para a impressora padrão?", parent=parent):
+        return False
+
+    # The document holds patient data: it goes to a private temporary folder
+    # and is removed as soon as the print system has taken its copy.
+    folder = tempfile.mkdtemp(prefix="dppg-laudo-")
+    path = os.path.join(folder, "laudo.pdf")
+    keep = sys.platform == "win32"   # o Windows lê o arquivo depois, sozinho
+    try:
+        write_pdf(path)
+        printing.print_pdf(path, printer, copies)
+    except Exception as e:
+        keep = False
+        messagebox.showerror(
+            "Erro", f"{article.upper()} {noun} não foi impress{article}:\n{e}", parent=parent)
+        return False
+    finally:
+        if keep:
+            atexit.register(shutil.rmtree, folder, True)
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+    where = f" em {printer}" if printer else ""
+    messagebox.showinfo(
+        title, f"{noun.capitalize()} enviad{article} para impressão{where}.", parent=parent)
+    return True
 
 
 class PrintDialog(tk.Toplevel):
